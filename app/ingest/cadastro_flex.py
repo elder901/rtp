@@ -19,8 +19,10 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+from app.produto import gtin_global
+
 PRODUTOS = """SELECT prod_codigo AS codigo, prod_descricao AS descricao, prod_codigoncm AS ncm, prod_trib_codigo AS trib,
- prod_trbs_codigo AS trbs, prod_grup_nome AS grupo, prod_status AS status
+ prod_trbs_codigo AS trbs, prod_grup_nome AS grupo, prod_status AS status, prod_codbarras AS ean
 FROM produtos WHERE coalesce(prod_status, '') <> 'C' ORDER BY prod_codigo"""
 
 TRIBUTACAO = """SELECT trib_codigo AS trib_codigo, trib_descricao AS trib_descricao, trib_simb AS simbolo,
@@ -48,6 +50,7 @@ class ProdutoFlex:
     trbs: str = ""
     grupo: str = ""
     status: str = ""
+    ean: str = ""            # código de barras do cadastro (liga o produto às notas de compra)
 
 
 @dataclass
@@ -111,7 +114,8 @@ def montar(produtos: list[dict], tributacao: list[dict], ncm_pis: list[dict]) ->
         vistos.add(codigo)
         c.produtos.append(ProdutoFlex(codigo, (p.get("descricao") or "").strip(), so_digitos(p.get("ncm")),
                                       (p.get("trib") or "").strip(), (p.get("trbs") or "").strip(),
-                                      (p.get("grupo") or "").strip(), (p.get("status") or "").strip()))
+                                      (p.get("grupo") or "").strip(), (p.get("status") or "").strip(),
+                                      gtin_global(so_digitos(p.get("ean")))))
     for t in tributacao:
         codigo = (t["trib_codigo"] or "").strip()
         c.tributacao.setdefault(codigo, []).append(TributacaoVenda(

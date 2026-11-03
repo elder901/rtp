@@ -10,6 +10,7 @@ e é sinalizada para tratamento à parte.
 """
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -159,6 +160,28 @@ class CalculadoraRTC:
             if info.get("tributadoPeloImpostoSeletivo"):
                 info["simulado"] = r.headers.get("x-warning-dados-simulados") == "1"
             self._cache_dados[chave] = info if info.get("tributadoPeloImpostoSeletivo") else None
+        return self._cache_dados[chave]
+
+    def descricao_ncm(self, ncm: str, data: str | None = None) -> str | None:
+        """Descrição oficial do NCM na data (do item mais específico ao capítulo: "Morangos"), "" se a base não traz
+        descrição, ou None se o NCM não existe na tabela vigente."""
+        data = data or time.strftime("%Y-%m-%d")
+        chave = ("descricao_ncm", ncm, data)
+        if chave not in self._cache_dados:
+            try:
+                r = self.http.get(f"{self.base_url}/calculadora/dados-abertos/ncm", params={"ncm": ncm, "data": data})
+            except httpx.HTTPError as e:
+                raise CalculadoraIndisponivel(f"calculadora indisponível em {self.base_url}: {e}") from e
+            if r.status_code in (400, 404):
+                self._cache_dados[chave] = None
+            elif r.status_code != 200:
+                raise ErroCalculadora(f"HTTP {r.status_code} em dados-abertos/ncm: {r.text[:200]}")
+            else:
+                info = r.json()
+                partes = [re.sub(r"<[^>]+>", "", info[k]).strip() for k in ("posicao", "subposicao", "item", "subitem")
+                          if info.get(k)]
+                # o mais específico primeiro (o que distingue: "Milho doce", "Outros"), depois a posição
+                self._cache_dados[chave] = (partes[-1] + (f" — {partes[0]}" if len(partes) > 1 else "")) if partes else ""
         return self._cache_dados[chave]
 
     def situacoes_tributarias(self, data: str = "2027-01-01") -> dict[str, dict]:

@@ -1,4 +1,10 @@
 {% extends "base.html" %}
+{% macro ncm_desc(ncm) -%}
+  {%- if ncm in descricoes -%}
+    {%- if descricoes[ncm] is none %}<span class="desc invalido">NCM não existe na tabela vigente</span>
+    {%- else %}<span class="desc" title="{{ descricoes[ncm] }}">{{ descricoes[ncm]|truncate(90, True, '…') }}</span>{% endif -%}
+  {%- endif -%}
+{%- endmacro %}
 {% block conteudo %}
 <style>
   .situacao { display:inline-block; font-size:11px; line-height:1.35; padding:1px 7px; border-radius:10px; background:var(--tag);
@@ -11,9 +17,29 @@
   .codigo-trib .difere { background:var(--aviso-fundo); border-radius:3px; padding:0 2px; }
   a.indicador { color:inherit; text-decoration:none; }
   a.indicador.escolhido { border-color:var(--serie); box-shadow:inset 0 0 0 1px var(--serie); }
-  .tabela td.trib { min-width:180px; font-size:13px; }
-  .tabela td.produto { min-width:220px; }
+  .tabela td.trib { min-width:170px; font-size:13px; }
+  .tabela td.produto { min-width:200px; }
   .tabela td.produto .situacao { margin-top:4px; }
+  .tabela td.ncms { min-width:210px; font-size:13px; }
+  .tabela td.ncms .desc { display:block; font-size:12px; color:var(--suave); white-space:normal; }
+  .tabela td.ncms .desc.invalido { color:var(--sobe); font-weight:600; }
+  .tabela td.avaliacao { min-width:230px; font-size:13px; }
+  .tabela td.avaliacao .desc { display:block; font-size:12px; color:var(--suave); }
+  .confianca { font-size:11px; padding:0 6px; border-radius:10px; background:var(--tag); color:var(--suave); }
+  .confianca.alta { background:#dcfae6; color:#085d3a; }
+  @media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .confianca.alta { background:#0c3a26; color:#75e0a7; } }
+  .corrigido { border-left:3px solid var(--serie); padding-left:8px; }
+  tr.detalhe td { background:var(--fundo); }
+  .form-correcao { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px 16px; align-items:end; }
+  .form-correcao fieldset { border:0; padding:0; margin:0; grid-column:1 / -1; display:flex; gap:18px; flex-wrap:wrap; }
+  .form-correcao legend { font-weight:600; margin-bottom:4px; }
+  .form-correcao input[readonly] { background:var(--tag); color:var(--suave); }
+  .form-correcao > label { display:flex; flex-direction:column; gap:4px; font-size:13px; }
+  .form-correcao > label input { width:100%; max-width:none; }
+  tr.detalhe td > form { max-width:1000px; }
+  .acoes-linha { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+  .acoes-linha form { margin:0; }
+  .acoes-linha button, .acoes-linha .botao { padding:3px 10px; font-size:12px; }
 </style>
 
 <div class="card">
@@ -21,6 +47,13 @@
     Aqui ficam os produtos cujo NCM <b>não confere</b> com o do código e, para cada um, se a venda no PDV sai com a
     mesma tributação que os códigos do NCM do produto dariam. Também confere o CST de PIS/COFINS com a tabela por NCM
     do próprio Flex.</p>
+  <p style="margin-bottom:0"><b>Avaliação do sistema:</b> a descrição oficial de cada NCM (tabela vigente, pela calculadora da
+    Receita), o NCM que os <b>fornecedores</b> declaram nas notas de compra do mesmo EAN e, sem compras, o NCM dos outros
+    produtos do mesmo grupo do Flex. Daí sai a sugestão de corrigir o NCM ou o código tributário. Confiança <b>alta</b>:
+    fornecedores em mais de uma nota concordam com um dos dois lados <b>e</b> a correção não muda a tributação da venda
+    (só acerta o cadastro). Correção que muda o imposto fica como média, para o fiscal escolher a variação do código.
+    {% if r and not r.com_fornecedores %}<span class="alerta" style="display:block;margin-top:6px">A análise do grupo
+    ainda está sendo calculada: a evidência dos fornecedores entra quando ela terminar (recarregue em alguns minutos).</span>{% endif %}</p>
   {% if r %}
   <p class="suave" style="margin-bottom:0">Cadastro do Flex lido em {{ lido_em.strftime('%d/%m/%Y %H:%M') }}
     ({{ r.ativos }} produtos não cancelados) · venda pelas NFC-e de {{ vendas_de }} a {{ vendas_ate }}.</p>
@@ -32,7 +65,7 @@
         title="{{ 'Lê de novo produtos e tributação do banco do Flex' if conexao_flex else 'Falta a conexão de leitura com o banco do Flex (RTP_FLEX_ERP_URL)' }}">Atualizar do Flex</button>
     </form>
     {% endif %}
-    {% if r %}<a class="botao secundario" href="/grupos/{{ corp.raiz }}/cadastro.xlsx?{{ consulta }}">Excel{{ ' (filtro atual)' if consulta }}</a>{% endif %}
+    {% if r %}<a class="botao secundario" href="/grupos/{{ corp.raiz }}/cadastro.xlsx?{{ consulta }}">Excel da revisão{{ ' (filtro atual)' if consulta }}</a>{% endif %}
   </div>
   {% if not conexao_flex %}<p class="suave" style="margin-bottom:0">Sem a conexão de leitura com o banco do Flex, o cadastro
     é atualizado pelo importador (<code>python -m app.cli importar-cadastro-flex</code>).</p>{% endif %}
@@ -42,6 +75,29 @@
 <div class="card"><h2>Cadastro do Flex ainda não importado</h2>
   <p class="suave">Assim que o cadastro de produtos e a tributação forem lidos do Flex, a revisão aparece aqui.</p></div>
 {% else %}
+<div class="card">
+  <h2 style="margin-top:0">Correções para o Flex</h2>
+  <div class="acoes" style="margin-bottom:0">
+    <span><b>{{ correcoes|length }}</b> produto(s) corrigido(s) a enviar{% if aplicadas %} · <span class="suave">{{ aplicadas }} já aplicada(s)
+      no Flex (o cadastro lido já tem os valores corrigidos)</span>{% endif %}</span>
+    {% if correcoes %}
+    <a class="botao" href="/grupos/{{ corp.raiz }}/cadastro/correcoes.xlsx">Excel para importar no Flex</a>
+    <a class="botao secundario" href="?corrigidos=1">Ver os corrigidos</a>
+    {% endif %}
+    {% if usuario and usuario.pode_editar and sugestoes_alta %}
+    <form method="post" action="/grupos/{{ corp.raiz }}/cadastro/correcoes/sugestoes" style="margin:0"
+          onsubmit="return confirm('Gravar como correção as {{ sugestoes_alta }} sugestões de confiança alta do filtro atual? Elas vão para o Excel do Flex; dá para desfazer uma a uma.')">
+      <input type="hidden" name="situacao" value="{{ situacao }}"><input type="hidden" name="q" value="{{ q }}">
+      {% if sem_venda %}<input type="hidden" name="sem_venda" value="1">{% endif %}
+      <button type="submit" class="secundario">Aceitar as {{ sugestoes_alta }} sugestões de confiança alta{{ ' do filtro' if situacao or q }}</button>
+    </form>
+    {% endif %}
+  </div>
+  <p class="suave" style="margin-bottom:0">O Excel tem a aba <b>Importar</b> (código interno, NCM e código tributário, os
+    valores corretos) e a aba <b>Conferência</b> (antes e depois, motivo e quem decidiu). Depois de importar no Flex e
+    ler o cadastro de novo, as correções aplicadas saem da lista sozinhas.</p>
+</div>
+
 <div class="card">
   <div class="indicadores">
     {% for chave, rotulo in situacoes.items() %}{% set n = r.por_situacao[chave] %}
@@ -60,33 +116,109 @@
       <option value="">Todas as divergências</option>
       {% for chave, rotulo in situacoes.items() %}<option value="{{ chave }}" {{ 'selected' if situacao == chave }}>{{ rotulo }}</option>{% endfor %}
     </select>
-    <input name="q" value="{{ q }}" placeholder="Buscar por código, descrição, NCM, código de tributação ou grupo" style="max-width:360px">
+    <input name="q" value="{{ q }}" placeholder="Buscar por código, descrição, NCM, EAN, código de tributação ou grupo" style="max-width:360px">
     <label class="check"><input type="checkbox" name="sem_venda" value="1" {{ 'checked' if sem_venda }}> Incluir produtos sem venda</label>
+    <label class="check"><input type="checkbox" name="corrigidos" value="1" {{ 'checked' if corrigidos }}> Só os corrigidos</label>
     <button type="submit" class="secundario">Filtrar</button>
-    {% if situacao or q or sem_venda %}<a href="?">Limpar filtro</a>{% endif %}
+    {% if situacao or q or sem_venda or corrigidos %}<a href="?">Limpar filtro</a>{% endif %}
   </form>
   <h2>Produtos com o código de tributação divergente — maior venda primeiro</h2>
   {% include "_paginacao.html" %}
+  {% set volta = consulta ~ ('&pagina=' ~ pagina if pagina > 1 else '') %}
   <div class="tabela"><table>
     <tr><th class="txt">Produto e situação</th><th>Venda NFC-e</th><th class="txt">NCM × código de tributação</th>
-        <th class="txt">Tributação na venda hoje (código atual)</th>
-        <th class="txt">Pelos códigos do NCM do produto</th><th class="txt">PIS/COFINS esperado (tabela do NCM)</th></tr>
-    {% for l in pag.itens %}
-    <tr>
-      <td class="txt quebra produto">{{ l.descricao }}<br><span class="suave">{{ l.codigo }}{{ ' · ' ~ l.grupo if l.grupo }}</span>
+        <th class="txt">Avaliação e correção</th><th class="txt">Tributação na venda hoje</th>
+        <th class="txt">Pelos códigos do NCM do produto</th></tr>
+    {% for l in pag.itens %}{% set c = correcoes.get(l.codigo) %}{% set f = formularios[l.codigo] %}
+    <tr id="p{{ l.codigo }}">
+      <td class="txt quebra produto">{{ l.descricao }}<br><span class="suave">{{ l.codigo }}{{ ' · ' ~ l.grupo if l.grupo }}{{ ' · EAN ' ~ l.ean if l.ean }}</span>
         <br><span class="situacao {{ l.situacao }}">{{ situacoes[l.situacao] }}</span></td>
       <td>{{ l.venda|brl if l.venda else '—' }}</td>
-      <td class="txt codigo-trib">NCM {{ l.ncm or '—' }}<br>cód. {% if l.fora_do_padrao %}{{ l.trib }} <span class="suave">(sem NCM)</span>
-        {%- elif l.ncm_do_codigo != l.ncm %}<span class="difere">{{ l.ncm_do_codigo }}</span>{{ l.trib[8:] }}
-        {%- else %}{{ l.trib }}{% endif %}</td>
-      <td class="txt trib">{{ l.tributacao_atual }}</td>
+      <td class="txt ncms"><span class="codigo-trib">NCM {{ l.ncm or '—' }}</span>{{ ncm_desc(l.ncm) }}
+        <span class="codigo-trib">cód. {% if l.fora_do_padrao %}{{ l.trib }}</span> <span class="suave">(código sem NCM)</span>
+        {%- else %}{% if l.ncm_do_codigo != l.ncm %}<span class="difere">{{ l.ncm_do_codigo }}</span>{{ l.trib[8:] }}{% else %}{{ l.trib }}{% endif %}</span>{{ ncm_desc(l.ncm_do_codigo) }}{% endif %}
+        {% if l.fornecedores %}<span class="desc"><b>Fornecedores:</b> {{ l.fornecedores }}</span>{% endif %}</td>
+      <td class="txt avaliacao">
+        {% if c %}
+        <div class="corrigido"><b>Correção registrada</b> <span class="suave">(a enviar ao Flex)</span><br>
+          {% if c.ncm != l.ncm %}NCM → <span class="codigo-trib">{{ c.ncm }}</span><br>{% endif %}
+          {% if c.trib != l.trib %}código → <span class="codigo-trib">{{ c.trib }}</span><br>{% endif %}
+          <span class="suave">{{ c.origem }} · {{ c.usuario }} · {{ c.atualizado_em.strftime('%d/%m %H:%M') if c.atualizado_em }}</span></div>
+        {% elif l.sugestao %}{% set s = l.sugestao %}
+        <span class="confianca {{ s.confianca }}">confiança {{ {'alta': 'alta', 'media': 'média'}[s.confianca] }}</span><br>
+        {% if s.ncm != l.ncm %}Corrigir o NCM para <span class="codigo-trib">{{ s.ncm }}</span>{{ ncm_desc(s.ncm) }}{% endif %}
+        {% if s.trib != l.trib %}{{ '<br>'|safe if s.ncm != l.ncm }}Corrigir o código para <span class="codigo-trib">{{ s.trib }}</span>{% endif %}
+        <br><span class="suave">{{ s.motivo }}</span>
+        {% else %}<span class="suave">Sem evidência automática: decida pelas descrições.</span>{% endif %}
+        {% if usuario and usuario.pode_editar %}
+        <div class="acoes-linha nao-imprime">
+          {% if l.sugestao and not c %}
+          <form method="post" action="/grupos/{{ corp.raiz }}/cadastro/correcoes">
+            <input type="hidden" name="codigo" value="{{ l.codigo }}"><input type="hidden" name="ncm" value="{{ l.sugestao.ncm }}">
+            <input type="hidden" name="trib" value="{{ l.sugestao.trib }}"><input type="hidden" name="origem" value="sugestao">
+            <input type="hidden" name="motivo" value="{{ l.sugestao.motivo }}"><input type="hidden" name="volta" value="{{ volta }}">
+            <button type="submit">Aceitar sugestão</button></form>
+          {% endif %}
+          <button type="button" class="secundario" data-abrir="c{{ l.codigo }}">{{ 'Editar' if c else 'Corrigir' }}</button>
+          {% if c %}
+          <form method="post" action="/grupos/{{ corp.raiz }}/cadastro/correcoes/{{ l.codigo }}/excluir">
+            <input type="hidden" name="volta" value="{{ volta }}"><button type="submit" class="secundario">Desfazer</button></form>
+          {% endif %}
+        </div>
+        {% endif %}
+      </td>
+      <td class="txt trib">{{ l.tributacao_atual }}
+        {% if l.pis_esperado %}<br><span class="suave">A tabela do NCM no Flex espera PIS/COFINS {{ l.pis_esperado }}.</span>{% endif %}</td>
       <td class="txt trib">{% for cod, t in l.codigos_do_ncm %}<div{{ ' style="margin-top:6px"'|safe if not loop.first }}><span class="codigos">{{ cod }}</span><br>{{ t }}</div>
         {%- else %}<span class="suave">{{ 'nenhum código para este NCM' if l.ncm_do_codigo != l.ncm else '—' }}</span>{% endfor %}</td>
-      <td class="txt">{{ l.pis_esperado or '—' }}</td>
     </tr>
+    {% if usuario and usuario.pode_editar %}
+    <tr class="detalhe" id="c{{ l.codigo }}" hidden><td colspan="6" class="txt">
+      <form method="post" action="/grupos/{{ corp.raiz }}/cadastro/correcoes" class="form-correcao" data-correcao
+            data-ncm-atual="{{ l.ncm }}" data-trib-atual="{{ l.trib }}"
+            data-ncm-sugerido="{{ f.ncm_sugerido }}" data-trib-sugerido="{{ f.trib_sugerido }}">
+        <input type="hidden" name="codigo" value="{{ l.codigo }}"><input type="hidden" name="volta" value="{{ volta }}">
+        <fieldset><legend>{{ l.descricao }} ({{ l.codigo }}) — o que está errado?</legend>
+          {% set inicial = 'os dois' if c and c.ncm != l.ncm and c.trib != l.trib else ('codigo' if c and c.trib != l.trib else ('ncm' if c else f.corrige)) %}
+          <label class="check"><input type="radio" name="corrige" value="ncm" {{ 'checked' if inicial == 'ncm' }}> O NCM do produto</label>
+          <label class="check"><input type="radio" name="corrige" value="codigo" {{ 'checked' if inicial == 'codigo' }}> O código tributário</label>
+          <label class="check"><input type="radio" name="corrige" value="os dois" {{ 'checked' if inicial == 'os dois' }}> Os dois</label>
+        </fieldset>
+        <label>NCM correto (hoje {{ l.ncm or '—' }})
+          <input name="ncm" inputmode="numeric" maxlength="10" value="{{ c.ncm if c else (f.ncm_sugerido if inicial != 'codigo' else l.ncm) }}"></label>
+        <label>Código tributário correto (hoje {{ l.trib }})
+          <input name="trib" list="cods{{ l.codigo }}" value="{{ c.trib if c else (f.trib_sugerido if inicial != 'ncm' else l.trib) }}">
+          <datalist id="cods{{ l.codigo }}">{% for cod, t in f.codigos %}<option value="{{ cod }}">{{ t }}</option>{% endfor %}</datalist></label>
+        <label>Motivo (opcional)<input name="motivo" maxlength="300" value="{{ c.motivo if c else '' }}"></label>
+        <div><button type="submit">Salvar correção</button>
+          <button type="button" class="secundario" data-abrir="c{{ l.codigo }}">Fechar</button></div>
+      </form>
+    </td></tr>
+    {% endif %}
     {% else %}<tr><td colspan="6" class="txt suave">{{ 'Nenhum produto com esse filtro.' if total_produtos else 'Nenhuma divergência no cadastro.' }}</td></tr>{% endfor %}
   </table></div>
   {% include "_paginacao.html" %}
 </div>
+<script>
+  // Abre/fecha o formulário de correção da linha; a escolha do que está errado libera o campo certo.
+  document.querySelectorAll('[data-abrir]').forEach(b => b.addEventListener('click', () => {
+    const linha = document.getElementById(b.dataset.abrir);
+    linha.hidden = !linha.hidden;
+    if (!linha.hidden) linha.querySelector('input:not([type=hidden]):not([readonly])')?.focus();
+  }));
+  document.querySelectorAll('form[data-correcao]').forEach(form => {
+    const ncm = form.elements.ncm, trib = form.elements.trib, d = form.dataset;
+    function aplicar(inicio) {
+      const escolha = form.querySelector('input[name=corrige]:checked')?.value || 'ncm';
+      ncm.readOnly = escolha === 'codigo';
+      trib.readOnly = escolha === 'ncm';
+      if (inicio) return;
+      ncm.value = escolha === 'codigo' ? d.ncmAtual : (d.ncmSugerido || d.ncmAtual);
+      trib.value = escolha === 'ncm' ? d.tribAtual : (d.tribSugerido || d.tribAtual);
+    }
+    form.querySelectorAll('input[name=corrige]').forEach(r => r.addEventListener('change', () => aplicar(false)));
+    aplicar(true);
+  });
+</script>
 {% endif %}
 {% endblock %}

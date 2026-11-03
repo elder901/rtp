@@ -342,19 +342,40 @@ def cadastro_flex(s: Session, raiz: str):
     return (CadastroFlex.de_json(reg.dados_gz), reg.atualizado_em) if reg else None
 
 
-def vendas_nfce_por_codigo(s: Session, raiz: str) -> tuple[dict[str, Decimal], str, str]:
-    """Venda pelas NFC-e consolidadas dos estabelecimentos da empresa, por código de produto, e o período (primeira
-    e última competência)."""
+def vendas_nfce_por_codigo(s: Session, raiz: str) -> tuple[dict[str, Decimal], str, str, dict[str, str]]:
+    """Venda pelas NFC-e consolidadas dos estabelecimentos da empresa, por código de produto, o período (primeira
+    e última competência) e o EAN com que cada código saiu nos cupons."""
     C = models.ConsolidadoNFCe
     ids = [e.id for e in estabelecimentos_da_raiz(s, raiz)]
     vendas: dict[str, Decimal] = {}
+    eans: dict[str, str] = {}
     competencias = []
     for reg in s.scalars(select(C).where(C.empresa_id.in_(ids))):
         competencias.append(reg.competencia)
         for it in de_json(reg.itens_gz).itens.values():
             codigo = it.codigo.lstrip("0") if it.codigo.isdigit() else it.codigo     # como no cadastro do Flex
             vendas[codigo] = vendas.get(codigo, Decimal(0)) + it.valor_operacao
-    return vendas, min(competencias, default=""), max(competencias, default="")
+            if it.gtin:
+                eans.setdefault(codigo, it.gtin)
+    return vendas, min(competencias, default=""), max(competencias, default=""), eans
+
+
+def correcoes_cadastro(s: Session, raiz: str) -> dict[str, models.CorrecaoCadastro]:
+    """Correções de cadastro da empresa, por código do produto."""
+    C = models.CorrecaoCadastro
+    return {c.codigo: c for c in s.scalars(select(C).where(C.raiz == raiz).order_by(C.atualizado_em))}
+
+
+def gravar_correcao_cadastro(s: Session, raiz: str, produto, ncm: str, trib: str, origem: str, motivo: str,
+                             usuario: str) -> models.CorrecaoCadastro:
+    """Grava (ou substitui) a correção do produto (ingest/cadastro_flex.ProdutoFlex); já validada."""
+    C = models.CorrecaoCadastro
+    reg = s.scalar(select(C).where(C.raiz == raiz, C.codigo == produto.codigo)) or C(raiz=raiz, codigo=produto.codigo)
+    reg.descricao, reg.ncm_antes, reg.trib_antes = produto.descricao[:200], produto.ncm, produto.trib
+    reg.ncm, reg.trib, reg.origem, reg.motivo, reg.usuario = ncm, trib, origem[:20], motivo[:300], usuario[:200]
+    reg.atualizado_em = datetime.now()
+    s.add(reg)
+    return reg
 
 
 ORIGEM_ERP = "erp:"

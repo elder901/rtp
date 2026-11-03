@@ -115,6 +115,26 @@ class CadastroFlex(Base):
     atualizado_em: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
+class CorrecaoCadastro(Base):
+    """Correção de NCM e/ou código de tributação de um produto do Flex, decidida na revisão de cadastro, para mandar
+    de volta ao Flex pela planilha. Fica aplicada quando o cadastro lido de novo já tem os valores corrigidos."""
+    __tablename__ = "correcao_cadastro"
+    __table_args__ = (UniqueConstraint("raiz", "codigo"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    raiz: Mapped[str] = mapped_column(String(8), index=True)
+    codigo: Mapped[str] = mapped_column(String(20))            # código interno do produto no Flex
+    descricao: Mapped[str] = mapped_column(String(200), default="")
+    ncm_antes: Mapped[str] = mapped_column(String(10), default="")
+    trib_antes: Mapped[str] = mapped_column(String(30), default="")
+    ncm: Mapped[str] = mapped_column(String(10))
+    trib: Mapped[str] = mapped_column(String(30))
+    origem: Mapped[str] = mapped_column(String(20), default="manual")   # manual | sugestão
+    motivo: Mapped[str] = mapped_column(String(300), default="")
+    usuario: Mapped[str] = mapped_column(String(200), default="")
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
 class EscrituracaoArquivo(Base):
     """Um SPED importado (ingest/sped.py): EFD ICMS/IPI ('fiscal') ou EFD-Contribuições ('contribuicoes') de um
     estabelecimento num mês. Mês com o arquivo importado tem as notas de entrada e os créditos que a empresa de fato

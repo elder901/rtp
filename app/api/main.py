@@ -15,6 +15,7 @@ import logging
 import threading
 import time
 from collections import Counter, OrderedDict, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -25,7 +26,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from app import auth, cobertura
 from app import classificacao as classif
@@ -1316,54 +1317,135 @@ async def tela_produto_grupo(request: Request, raiz: str, chave: str, ano: int |
 # --- Revisão de cadastro (código de tributação × NCM no Flex) ----------------------------------------------------
 
 _CACHE_CADASTRO: dict[str, tuple[tuple, tuple]] = {}
+_CACHE_EVIDENCIAS: dict[str, tuple[int, object]] = {}
+_CALCULANDO: set[str] = set()
+
+
+def _analise_pronta(raiz: str, empresas):
+    """A análise do grupo no período padrão, se já está calculada (não calcula: leva minutos). Sem ela, começa o
+    cálculo em segundo plano e devolve None."""
+    with db.sessao() as s:
+        assinatura = tuple(_assinatura_dos_dados(s, e) for e in empresas)
+    a = _do_cache(("grupo", raiz, None, None), assinatura)
+    if a is None and settings.aquecer_analises and raiz not in _CALCULANDO:
+        def calcular():
+            try:
+                _analise_grupo(raiz, None, None)
+            except Exception:  # noqa: BLE001 — sem a análise, a revisão segue sem a evidência dos fornecedores
+                log.exception("Não foi possível preparar a análise do grupo %s", raiz)
+            finally:
+                _CALCULANDO.discard(raiz)
+        _CALCULANDO.add(raiz)
+        threading.Thread(target=calcular, daemon=True).start()
+    return a
+
+
+def _evidencias(raiz: str, empresas):
+    a = _analise_pronta(raiz, empresas)
+    if a is None:
+        return None
+    guardado = _CACHE_EVIDENCIAS.get(raiz)
+    if not guardado or guardado[0] != id(a):
+        guardado = (id(a), relatorio_cadastro.Evidencias.das_compras(a.itens, raiz))
+        _CACHE_EVIDENCIAS[raiz] = guardado
+    return guardado[1]
 
 
 def _revisao_cadastro(raiz: str):
-    """(revisão, quando o cadastro foi lido, primeira e última competência das vendas), ou None sem cadastro. Refeita
-    só quando o cadastro do Flex ou as NFC-e mudam."""
+    """(revisão, cadastro, quando foi lido, primeira e última competência das vendas), ou None sem cadastro. Refeita
+    só quando o cadastro do Flex, as NFC-e ou a evidência das notas de compra mudam."""
     with db.sessao() as s:
         empresas = servicos.estabelecimentos_da_raiz(s, raiz)
         if not empresas:
             raise HTTPException(404, "Empresa não encontrada")
         C = models.ConsolidadoNFCe
-        assinatura = (s.scalar(select(models.CadastroFlex.atualizado_em).where(models.CadastroFlex.raiz == raiz)),
-                      *s.execute(select(func.count(), func.max(C.atualizado_em))
-                                 .where(C.empresa_id.in_([e.id for e in empresas]))).one())
-        guardado = _CACHE_CADASTRO.get(raiz)
-        if guardado and guardado[0] == assinatura:
-            return guardado[1]
-        dados = servicos.cadastro_flex(s, raiz)
-        if dados is None:
-            return None
-        vendas, de, ate = servicos.vendas_nfce_por_codigo(s, raiz)
-    resultado = (relatorio_cadastro.revisar(dados[0], vendas), dados[1], de, ate)
+        lido_em = s.scalar(select(models.CadastroFlex.atualizado_em).where(models.CadastroFlex.raiz == raiz))
+        nfce = s.execute(select(func.count(), func.max(C.atualizado_em))
+                         .where(C.empresa_id.in_([e.id for e in empresas]))).one()
+    if lido_em is None:
+        return None
+    evidencias = _evidencias(raiz, empresas)
+    assinatura = (lido_em, *nfce, id(evidencias) if evidencias else None)
+    guardado = _CACHE_CADASTRO.get(raiz)
+    if guardado and guardado[0] == assinatura:
+        return guardado[1]
+    with db.sessao() as s:
+        cadastro, lido_em = servicos.cadastro_flex(s, raiz)
+        vendas, de, ate, eans = servicos.vendas_nfce_por_codigo(s, raiz)
+    resultado = (relatorio_cadastro.revisar(cadastro, vendas, evidencias=evidencias, eans=eans), cadastro, lido_em,
+                 de, ate)
     _CACHE_CADASTRO[raiz] = (assinatura, resultado)
     return resultado
 
 
-def _linhas_cadastro(r, situacao: str, q: str, sem_venda: bool) -> list:
+def _descricoes_ncm(ncms) -> dict[str, str | None]:
+    """NCM -> descrição oficial (None: não existe). Sem a calculadora, fica de fora (a tela segue sem descrição)."""
+    if not hasattr(calculadora, "descricao_ncm"):
+        return {}
+    ncms = sorted({n for n in ncms if n and len(n) == 8})
+
+    def buscar(ncm):
+        try:
+            return ncm, calculadora.descricao_ncm(ncm)
+        except (CalculadoraIndisponivel, ErroCalculadora):
+            return ncm, ""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {n: d for n, d in pool.map(buscar, ncms) if d != ""}
+
+
+def _linhas_cadastro(r, situacao: str, q: str, sem_venda: bool, corrigidos: set[str] | None = None) -> list:
     busca = q.strip().lower()
     return [l for l in r.linhas if (not situacao or l.situacao == situacao) and (sem_venda or l.venda)
-            and _bate_busca(busca, l.codigo, l.descricao, l.ncm, l.trib, l.grupo)]
+            and (corrigidos is None or l.codigo in corrigidos)
+            and _bate_busca(busca, l.codigo, l.descricao, l.ncm, l.trib, l.grupo, l.ean)]
+
+
+def _formulario_correcao(l, indice) -> dict:
+    """Valores de partida do formulário de correção: corrigir o NCM (para o do código, ou o sugerido) ou o código
+    (para o mais usado do NCM do produto, ou o sugerido)."""
+    s = l.sugestao
+    ncm_sugerido = s.ncm if s and s.ncm != l.ncm else (l.ncm_do_codigo or "")
+    trib_sugerido = s.trib if s and s.trib != l.trib else (indice.para_o_ncm(l.ncm, l.trib)[0] or "")
+    corrige = l.corrige(s.ncm, s.trib) if s else ("ncm" if l.ncm_do_codigo else "codigo")
+    ncms = {l.ncm, l.ncm_do_codigo or "", ncm_sugerido}
+    codigos = sorted({c for n in ncms if n for c in indice.codigos_do(n)})
+    return {"ncm_sugerido": ncm_sugerido, "trib_sugerido": trib_sugerido, "corrige": corrige or "ncm",
+            "codigos": [(c, indice.descricao(c)) for c in codigos]}
 
 
 @app.get("/grupos/{raiz}/cadastro", response_class=HTMLResponse)
 async def tela_revisao_cadastro(request: Request, raiz: str, situacao: str = "", q: str = "", sem_venda: bool = False,
-                                pagina: int = 1):
+                                corrigidos: bool = False, pagina: int = 1):
     resultado = await run_in_threadpool(_revisao_cadastro, raiz)
     with db.sessao() as s:
         g = _Grupo(servicos.estabelecimentos_da_raiz(s, raiz))
+        correcoes = servicos.correcoes_cadastro(s, raiz)
     ctx = dict(e=g, grupo=g, base=f"/grupos/{raiz}", aba="cadastro", situacoes=relatorio_cadastro.SITUACOES,
                situacao=situacao if situacao in relatorio_cadastro.SITUACOES else "", q=q, sem_venda=sem_venda,
-               conexao_flex=bool(settings.flex_erp_url), avisos=AVISOS.pop(f"cadastro:{raiz}", []))
+               corrigidos=corrigidos, conexao_flex=bool(settings.flex_erp_url),
+               avisos=AVISOS.pop(f"cadastro:{raiz}", []))
     if resultado is None:
         return _render(request, "cadastro.html", r=None, **ctx)
-    r, lido_em, de, ate = resultado
-    filtradas = _linhas_cadastro(r, ctx["situacao"], q, sem_venda)
-    consulta = urlencode({k: v for k, v in (("situacao", ctx["situacao"]), ("q", q), ("sem_venda", "1" if sem_venda else ""))
-                          if v})
-    return _render(request, "cadastro.html", r=r, lido_em=lido_em, vendas_de=de, vendas_ate=ate,
-                   pag=_paginar(filtradas, pagina), total_produtos=len(r.linhas), consulta=consulta, **ctx)
+    r, cadastro, lido_em, de, ate = resultado
+    produtos = {p.codigo: p for p in cadastro.produtos}
+    aplicadas = {c for c, x in correcoes.items() if c in produtos and (produtos[c].ncm, produtos[c].trib) == (x.ncm, x.trib)}
+    pendentes = {c: x for c, x in correcoes.items() if c not in aplicadas}
+    filtradas = _linhas_cadastro(r, ctx["situacao"], q, sem_venda or corrigidos, set(pendentes) if corrigidos else None)
+    pag = _paginar(filtradas, pagina)
+    descricoes = await run_in_threadpool(_descricoes_ncm, [n for l in pag["itens"] for n in
+                                                           (l.ncm, l.ncm_do_codigo, l.sugestao and l.sugestao.ncm)]
+                                         + [x.ncm for x in pendentes.values()])
+    relatorio_cadastro.completar_pela_tabela(pag["itens"], descricoes)
+    alta = [l for l in _linhas_cadastro(r, ctx["situacao"], q, sem_venda)
+            if l.sugestao and l.sugestao.confianca == "alta" and l.codigo not in correcoes]
+    consulta = urlencode({k: v for k, v in (("situacao", ctx["situacao"]), ("q", q),
+                                            ("sem_venda", "1" if sem_venda else ""),
+                                            ("corrigidos", "1" if corrigidos else "")) if v})
+    return _render(request, "cadastro.html", r=r, lido_em=lido_em, vendas_de=de, vendas_ate=ate, pag=pag,
+                   total_produtos=len(r.linhas), consulta=consulta, correcoes=pendentes, aplicadas=len(aplicadas),
+                   descricoes=descricoes, sugestoes_alta=len(alta), formatar_ncm=relatorio_cadastro.formatar_ncm,
+                   formularios={l.codigo: _formulario_correcao(l, r.indice) for l in pag["itens"]},
+                   pagina=pag["pagina"], **ctx)
 
 
 @app.get("/grupos/{raiz}/cadastro.xlsx")
@@ -1371,7 +1453,7 @@ async def excel_revisao_cadastro(raiz: str, situacao: str = "", q: str = "", sem
     resultado = await run_in_threadpool(_revisao_cadastro, raiz)
     if resultado is None:
         raise HTTPException(404, "Cadastro do Flex ainda não importado")
-    r, lido_em, de, ate = resultado
+    r, _, lido_em, de, ate = resultado
     filtrada = relatorio_cadastro.Revisao(_linhas_cadastro(r, situacao, q, sem_venda), r.ativos, r.venda_total,
                                           r.por_situacao)
     buffer = io.BytesIO()
@@ -1379,6 +1461,101 @@ async def excel_revisao_cadastro(raiz: str, situacao: str = "", q: str = "", sem
                                 f"Cadastro do Flex de {lido_em:%d/%m/%Y %H:%M}; venda pelas NFC-e de {de} a {ate}.")
     return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="revisao_cadastro_{raiz}.xlsx"'})
+
+
+def _volta_cadastro(raiz: str, volta: str, codigo: str = "") -> RedirectResponse:
+    """De volta à página da revisão de onde veio o formulário (só a consulta da própria tela)."""
+    consulta = volta if all(c.isalnum() or c in "=&_-%+." for c in volta) else ""
+    return RedirectResponse(f"/grupos/{raiz}/cadastro?{consulta}" + (f"#p{codigo}" if codigo else ""), status_code=303)
+
+
+def _corrigir(raiz: str, r, cadastro, codigo: str, ncm: str, trib: str, origem: str, motivo: str,
+              usuario: str) -> tuple[list[str], list[str]]:
+    produto = next((p for p in cadastro.produtos if p.codigo == codigo), None)
+    if produto is None:
+        return [f"O produto {codigo} não está no cadastro do Flex lido."], []
+    ncm, trib = servicos.so_digitos(ncm), trib.strip()
+    descricao = calculadora.descricao_ncm if hasattr(calculadora, "descricao_ncm") else None
+    if descricao and len(ncm) == 8:
+        try:
+            descricao(ncm)                       # a consulta fica no cache; sem a calculadora, o NCM não é conferido
+        except (CalculadoraIndisponivel, ErroCalculadora):
+            descricao = None
+    erros, avisos = relatorio_cadastro.validar_correcao(produto, ncm, trib, r.indice, descricao)
+    if not erros:
+        with db.sessao() as s:
+            servicos.gravar_correcao_cadastro(s, raiz, produto, ncm, trib, origem, motivo, usuario)
+    return erros, avisos
+
+
+@app.post("/grupos/{raiz}/cadastro/correcoes")
+async def salvar_correcao_cadastro(request: Request, raiz: str, codigo: str = Form(...), ncm: str = Form(""),
+                                   trib: str = Form(""), origem: str = Form("manual"), motivo: str = Form(""),
+                                   volta: str = Form("")):
+    resultado = await run_in_threadpool(_revisao_cadastro, raiz)
+    if resultado is None:
+        raise HTTPException(404, "Cadastro do Flex ainda não importado")
+    r, cadastro, *_ = resultado
+    erros, avisos = await run_in_threadpool(_corrigir, raiz, r, cadastro, codigo, ncm, trib,
+                                            "sugestão" if origem == "sugestao" else "manual", motivo,
+                                            _usuario(request).nome)
+    mensagens = AVISOS.setdefault(f"cadastro:{raiz}", [])
+    if erros:
+        mensagens.append(f"Correção do produto {codigo} não gravada: " + " ".join(erros))
+    else:
+        mensagens.append(f"Correção do produto {codigo} gravada." + (" " + " ".join(avisos) if avisos else ""))
+    return _volta_cadastro(raiz, volta, codigo)
+
+
+@app.post("/grupos/{raiz}/cadastro/correcoes/{codigo}/excluir")
+def excluir_correcao_cadastro(raiz: str, codigo: str, volta: str = Form("")):
+    with db.sessao() as s:
+        C = models.CorrecaoCadastro
+        apagadas = s.execute(delete(C).where(C.raiz == raiz, C.codigo == codigo)).rowcount
+    if apagadas:
+        AVISOS.setdefault(f"cadastro:{raiz}", []).append(f"Correção do produto {codigo} desfeita.")
+    return _volta_cadastro(raiz, volta, codigo)
+
+
+@app.post("/grupos/{raiz}/cadastro/correcoes/sugestoes")
+async def aceitar_sugestoes_cadastro(request: Request, raiz: str, situacao: str = Form(""), q: str = Form(""),
+                                     sem_venda: bool = Form(False)):
+    """Grava como correção as sugestões de confiança alta do filtro atual que ainda não têm correção."""
+    resultado = await run_in_threadpool(_revisao_cadastro, raiz)
+    if resultado is None:
+        raise HTTPException(404, "Cadastro do Flex ainda não importado")
+    r, cadastro, *_ = resultado
+    with db.sessao() as s:
+        ja = set(servicos.correcoes_cadastro(s, raiz))
+    usuario = _usuario(request).nome
+    gravadas, recusadas = 0, 0
+    for l in _linhas_cadastro(r, situacao, q, sem_venda):
+        if l.sugestao and l.sugestao.confianca == "alta" and l.codigo not in ja:
+            erros, _ = await run_in_threadpool(_corrigir, raiz, r, cadastro, l.codigo, l.sugestao.ncm, l.sugestao.trib,
+                                               "sugestão", l.sugestao.motivo, usuario)
+            gravadas, recusadas = gravadas + (not erros), recusadas + bool(erros)
+    AVISOS.setdefault(f"cadastro:{raiz}", []).append(
+        f"{gravadas} sugestão(ões) de confiança alta gravada(s) como correção."
+        + (f" {recusadas} não passaram na conferência (NCM ou código inexistente) e ficaram de fora." if recusadas else ""))
+    consulta = urlencode({k: v for k, v in (("situacao", situacao), ("q", q), ("sem_venda", "1" if sem_venda else ""))
+                          if v})
+    return _volta_cadastro(raiz, consulta)
+
+
+@app.get("/grupos/{raiz}/cadastro/correcoes.xlsx")
+async def excel_correcoes_cadastro(raiz: str):
+    """As correções ainda não aplicadas no Flex, no formato para importar (código interno, NCM, código tributário)."""
+    resultado = await run_in_threadpool(_revisao_cadastro, raiz)
+    with db.sessao() as s:
+        correcoes = servicos.correcoes_cadastro(s, raiz)
+    produtos = {p.codigo: p for p in resultado[1].produtos} if resultado else {}
+    pendentes = [c for c in correcoes.values()
+                 if not (c.codigo in produtos and (produtos[c.codigo].ncm, produtos[c.codigo].trib) == (c.ncm, c.trib))]
+    buffer = io.BytesIO()
+    relatorio_cadastro.exportar_correcoes(pendentes, buffer, f"Correções de cadastro para o Flex — {len(pendentes)} "
+                                                             f"produto(s), gerado em {date.today():%d/%m/%Y}")
+    return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="correcoes_cadastro_{raiz}_{date.today():%Y%m%d}.xlsx"'})
 
 
 @app.post("/grupos/{raiz}/cadastro/atualizar")
