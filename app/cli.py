@@ -144,6 +144,37 @@ def cmd_importar_nfce_pasta(a):
             sys.exit(str(erro))
 
 
+def cmd_importar_cadastro_flex(a):
+    from app.config import settings
+    from app.ingest import cadastro_flex
+    from app.ingest.flex_banco import ErroFonte, FonteFlex
+
+    raiz = servicos.so_digitos(a.raiz)[:8]
+    with db.sessao() as s:
+        empresas = servicos.estabelecimentos_da_raiz(s, raiz)
+        if not empresas:
+            sys.exit(f"Nenhuma empresa com a raiz {raiz}.")
+        uf = a.uf or empresas[0].uf
+    if a.consulta:
+        print(f"-- 1. Produtos (em páginas: acrescente LIMIT {cadastro_flex.MAX_LINHAS_CONSULTA} OFFSET 0, "
+              f"{cadastro_flex.MAX_LINHAS_CONSULTA}, ...)\n{cadastro_flex.PRODUTOS}\n")
+        print(f"-- 2. Tributação da venda no PDV\n{cadastro_flex.consulta_tributacao(uf)}\n")
+        print(f"-- 3. PIS/COFINS por NCM\n{cadastro_flex.NCM_PIS_COFINS}")
+        return
+    try:
+        if a.arquivos:
+            cadastro, origem = cadastro_flex.ler_resultados(a.arquivos), "arquivos"
+        else:
+            with FonteFlex(url_erp=settings.flex_erp_url) as fonte:
+                cadastro, origem = cadastro_flex.ler_do_banco(fonte, uf), "banco"
+    except (ValueError, ErroFonte) as erro:
+        sys.exit(str(erro))
+    with db.sessao() as s:
+        servicos.gravar_cadastro_flex(s, raiz, cadastro, origem)
+    print(f"Cadastro do Flex gravado: {len(cadastro.produtos)} produtos, {len(cadastro.tributacao)} códigos de "
+          f"tributação com venda no PDV, {len(cadastro.ncm_pis)} NCMs na tabela de PIS/COFINS.")
+
+
 def cmd_revisao_classificacao(a):
     from app.relatorios import revisao
 
@@ -680,6 +711,14 @@ def main(argv: list[str] | None = None):
     pn.add_argument("--paralelo", type=int, help="processos para ler os cupons (padrão: núcleos - 1)")
     pn.add_argument("pasta", type=Path)
     pn.set_defaults(func=cmd_importar_nfce_pasta)
+
+    pc2 = sub.add_parser("importar-cadastro-flex", help="cadastro de produtos e tributação do Flex (revisão de cadastro)")
+    pc2.add_argument("--raiz", required=True, help="raiz do CNPJ da empresa (8 dígitos)")
+    pc2.add_argument("--uf", help="UF das vendas (padrão: a da matriz)")
+    pc2.add_argument("--consulta", action="store_true", help="só mostra as três consultas a rodar no banco do ERP")
+    pc2.add_argument("arquivos", nargs="*", type=Path,
+                     help="resultados das consultas em JSON; sem arquivos, lê direto do banco (RTP_FLEX_ERP_URL)")
+    pc2.set_defaults(func=cmd_importar_cadastro_flex)
 
     pv = sub.add_parser("revisao-classificacao", help="planilha de produtos por venda para a revisão fiscal")
     pv.add_argument("--raiz", required=True, help="8 primeiros dígitos do CNPJ")

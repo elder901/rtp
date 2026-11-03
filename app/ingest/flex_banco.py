@@ -76,6 +76,13 @@ class FonteFlex:
             for (conteudo,) in cur:
                 yield conteudo
 
+    def consulta(self, qual: str, sql: str) -> list[dict]:
+        """Linhas de uma consulta (pequena) como dicionários por nome de coluna."""
+        with self._conexao(qual).cursor() as cur:
+            cur.execute(sql)
+            nomes = [c.name for c in cur.description]
+            return [dict(zip(nomes, linha)) for linha in cur.fetchall()]
+
     def existe_tabela_nfce(self, ano: int, mes: int) -> bool:
         with self._conexao("pdv").cursor() as cur:
             cur.execute("SELECT to_regclass(%s) IS NOT NULL", (tabela_nfce(ano, mes),))

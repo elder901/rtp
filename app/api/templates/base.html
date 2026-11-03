@@ -216,6 +216,7 @@
   'apuracao': '<path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/><path d="M9 7h6M9 11h6M9 15h3"/>',
   'empresa': '<path d="M3 21h18M5 21V7l7-4 7 4v14M9 9h1M9 13h1M9 17h1M14 9h1M14 13h1M14 17h1"/>',
   'estabelecimento': '<path d="M4 10v10h16V10M3 10l2-6h14l2 6zM9 20v-5h6v5"/>',
+  'cadastro': '<path d="M9 3h6v3H9z"/><path d="M15 4.5h3v16.5H6V4.5h3"/><path d="M9 13.5l2 2 4-4"/>',
   'usuarios': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>',
 } %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
   stroke-linejoin="round" aria-hidden="true">{{ icones[nome]|safe }}</svg>{% endmacro %}
@@ -225,7 +226,8 @@
 {# prefixo dos links analíticos: /empresas/{id} ou /grupos/{raiz} (a fachada do grupo não tem id) #}
 {% set base = base if base is defined else ('/empresas/' ~ e.id if e is defined and e.id is defined else '') %}
 {% set aba_atual = aba if aba is defined else '' %}
-{% set outras_secoes = {'empresa': 'Visão geral', 'usuarios': 'Usuários', 'conta': 'Minha conta', 'nova': 'Nova empresa'} %}
+{% set outras_secoes = {'empresa': 'Visão geral', 'usuarios': 'Usuários', 'conta': 'Minha conta', 'nova': 'Nova empresa',
+                         'cadastro': 'Revisão de cadastro'} %}
 {% set titulo_secao = outras_secoes[aba_atual] if aba_atual in outras_secoes
                       else ((secoes|selectattr(0, 'equalto', aba_atual)|map(attribute=2)|first) if aba_atual else 'Empresas') %}
 {% set sem_menu = sem_menu if sem_menu is defined else false %}
@@ -267,7 +269,8 @@
       <span>raiz {{ corp.raiz }} · {{ n_estab }} estabelecimento{{ 's' if n_estab > 1 }}</span></div>
     <nav aria-label="Empresa">
       {% for chave, caminho, rotulo in [('empresa', '', 'Visão geral'), ('analise', '/analise', 'Análise'),
-                                        ('fornecedores', '/fornecedores', 'Fornecedores'), ('produtos', '/produtos', 'Produtos')] %}
+                                        ('fornecedores', '/fornecedores', 'Fornecedores'), ('produtos', '/produtos', 'Produtos'),
+                                        ('cadastro', '/cadastro', 'Revisão de cadastro')] %}
       {% set ativo = no_grupo and aba_atual == chave %}
       <a href="/grupos/{{ corp.raiz }}{{ caminho }}" class="{{ 'ativa' if ativo }}" {{ 'aria-current=page' if ativo }}>{{ icone(chave) }}{{ rotulo }}</a>
       {% endfor %}

@@ -42,6 +42,7 @@ from app.dfe.certificado import CertificadoInvalido
 from app.dfe.sincronizar import sincronizar, sincronizar_pendentes
 from app.ingest.arquivos import ler_classificacoes
 from app.relatorios import agregacao, negociacao
+from app.relatorios import cadastro as relatorio_cadastro
 from app.relatorios.excel import exportar, exportar_negociacao, exportar_pauta
 
 log = logging.getLogger(__name__)
@@ -1310,6 +1311,99 @@ async def tela_produto_grupo(request: Request, raiz: str, chave: str, ano: int |
     di, df = _periodo(inicio, fim)
     g, a = await run_in_threadpool(_analise_grupo, raiz, di, df)
     return _pagina_produto(request, g, a, f"/grupos/{raiz}", chave, ano, inicio, fim, grupo=g)
+
+
+# --- Revisão de cadastro (código de tributação × NCM no Flex) ----------------------------------------------------
+
+_CACHE_CADASTRO: dict[str, tuple[tuple, tuple]] = {}
+
+
+def _revisao_cadastro(raiz: str):
+    """(revisão, quando o cadastro foi lido, primeira e última competência das vendas), ou None sem cadastro. Refeita
+    só quando o cadastro do Flex ou as NFC-e mudam."""
+    with db.sessao() as s:
+        empresas = servicos.estabelecimentos_da_raiz(s, raiz)
+        if not empresas:
+            raise HTTPException(404, "Empresa não encontrada")
+        C = models.ConsolidadoNFCe
+        assinatura = (s.scalar(select(models.CadastroFlex.atualizado_em).where(models.CadastroFlex.raiz == raiz)),
+                      *s.execute(select(func.count(), func.max(C.atualizado_em))
+                                 .where(C.empresa_id.in_([e.id for e in empresas]))).one())
+        guardado = _CACHE_CADASTRO.get(raiz)
+        if guardado and guardado[0] == assinatura:
+            return guardado[1]
+        dados = servicos.cadastro_flex(s, raiz)
+        if dados is None:
+            return None
+        vendas, de, ate = servicos.vendas_nfce_por_codigo(s, raiz)
+    resultado = (relatorio_cadastro.revisar(dados[0], vendas), dados[1], de, ate)
+    _CACHE_CADASTRO[raiz] = (assinatura, resultado)
+    return resultado
+
+
+def _linhas_cadastro(r, situacao: str, q: str, sem_venda: bool) -> list:
+    busca = q.strip().lower()
+    return [l for l in r.linhas if (not situacao or l.situacao == situacao) and (sem_venda or l.venda)
+            and _bate_busca(busca, l.codigo, l.descricao, l.ncm, l.trib, l.grupo)]
+
+
+@app.get("/grupos/{raiz}/cadastro", response_class=HTMLResponse)
+async def tela_revisao_cadastro(request: Request, raiz: str, situacao: str = "", q: str = "", sem_venda: bool = False,
+                                pagina: int = 1):
+    resultado = await run_in_threadpool(_revisao_cadastro, raiz)
+    with db.sessao() as s:
+        g = _Grupo(servicos.estabelecimentos_da_raiz(s, raiz))
+    ctx = dict(e=g, grupo=g, base=f"/grupos/{raiz}", aba="cadastro", situacoes=relatorio_cadastro.SITUACOES,
+               situacao=situacao if situacao in relatorio_cadastro.SITUACOES else "", q=q, sem_venda=sem_venda,
+               conexao_flex=bool(settings.flex_erp_url), avisos=AVISOS.pop(f"cadastro:{raiz}", []))
+    if resultado is None:
+        return _render(request, "cadastro.html", r=None, **ctx)
+    r, lido_em, de, ate = resultado
+    filtradas = _linhas_cadastro(r, ctx["situacao"], q, sem_venda)
+    consulta = urlencode({k: v for k, v in (("situacao", ctx["situacao"]), ("q", q), ("sem_venda", "1" if sem_venda else ""))
+                          if v})
+    return _render(request, "cadastro.html", r=r, lido_em=lido_em, vendas_de=de, vendas_ate=ate,
+                   pag=_paginar(filtradas, pagina), total_produtos=len(r.linhas), consulta=consulta, **ctx)
+
+
+@app.get("/grupos/{raiz}/cadastro.xlsx")
+async def excel_revisao_cadastro(raiz: str, situacao: str = "", q: str = "", sem_venda: bool = False):
+    resultado = await run_in_threadpool(_revisao_cadastro, raiz)
+    if resultado is None:
+        raise HTTPException(404, "Cadastro do Flex ainda não importado")
+    r, lido_em, de, ate = resultado
+    filtrada = relatorio_cadastro.Revisao(_linhas_cadastro(r, situacao, q, sem_venda), r.ativos, r.venda_total,
+                                          r.por_situacao)
+    buffer = io.BytesIO()
+    relatorio_cadastro.exportar(filtrada, buffer, "Revisão de cadastro — código de tributação × NCM",
+                                f"Cadastro do Flex de {lido_em:%d/%m/%Y %H:%M}; venda pelas NFC-e de {de} a {ate}.")
+    return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="revisao_cadastro_{raiz}.xlsx"'})
+
+
+@app.post("/grupos/{raiz}/cadastro/atualizar")
+def atualizar_cadastro_flex(raiz: str):
+    """Lê de novo o cadastro direto do banco do ERP (RTP_FLEX_ERP_URL)."""
+    from app.ingest import cadastro_flex
+    from app.ingest.flex_banco import ErroFonte, FonteFlex
+
+    with db.sessao() as s:
+        empresas = servicos.estabelecimentos_da_raiz(s, raiz)
+        if not empresas:
+            raise HTTPException(404, "Empresa não encontrada")
+        if not settings.flex_erp_url:
+            AVISOS.setdefault(f"cadastro:{raiz}", []).append(
+                "A conexão de leitura com o banco do Flex ainda não está configurada (RTP_FLEX_ERP_URL).")
+            return RedirectResponse(f"/grupos/{raiz}/cadastro", status_code=303)
+        try:
+            with FonteFlex(url_erp=settings.flex_erp_url) as fonte:
+                cadastro = cadastro_flex.ler_do_banco(fonte, empresas[0].uf)
+        except (ErroFonte, ValueError) as erro:
+            AVISOS.setdefault(f"cadastro:{raiz}", []).append(f"Cadastro não atualizado: {erro}")
+            return RedirectResponse(f"/grupos/{raiz}/cadastro", status_code=303)
+        servicos.gravar_cadastro_flex(s, raiz, cadastro, "banco")
+    AVISOS.setdefault(f"cadastro:{raiz}", []).append(f"Cadastro do Flex atualizado: {len(cadastro.produtos)} produtos.")
+    return RedirectResponse(f"/grupos/{raiz}/cadastro", status_code=303)
 
 
 @app.get("/grupos/{raiz}/negociacao.xlsx")

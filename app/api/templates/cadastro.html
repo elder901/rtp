@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block conteudo %}
+<style>
+  .situacao { display:inline-block; font-size:11px; line-height:1.35; padding:1px 7px; border-radius:10px; background:var(--tag);
+              color:var(--suave); }
+  .situacao.tratamento { background:#fde8e6; color:#9b1c13; }
+  .situacao.sem_codigo, .situacao.pis_ncm { background:var(--aviso-fundo); color:var(--texto); border:1px solid var(--aviso-borda); }
+  @media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .situacao.tratamento { background:#4a1d1a; color:#ffb4ab; } }
+  .codigo-trib { font-family:monospace; white-space:nowrap; }
+  .codigos { font-family:monospace; font-size:12px; color:var(--suave); }
+  .codigo-trib .difere { background:var(--aviso-fundo); border-radius:3px; padding:0 2px; }
+  a.indicador { color:inherit; text-decoration:none; }
+  a.indicador.escolhido { border-color:var(--serie); box-shadow:inset 0 0 0 1px var(--serie); }
+  .tabela td.trib { min-width:180px; font-size:13px; }
+  .tabela td.produto { min-width:220px; }
+  .tabela td.produto .situacao { margin-top:4px; }
+</style>
+
+<div class="card">
+  <p style="margin-top:0">O código de tributação do Flex nasce do NCM (<span class="codigo-trib">19053100-00</span> = NCM 1905.31.00).
+    Aqui ficam os produtos cujo NCM <b>não confere</b> com o do código e, para cada um, se a venda no PDV sai com a
+    mesma tributação que os códigos do NCM do produto dariam. Também confere o CST de PIS/COFINS com a tabela por NCM
+    do próprio Flex.</p>
+  {% if r %}
+  <p class="suave" style="margin-bottom:0">Cadastro do Flex lido em {{ lido_em.strftime('%d/%m/%Y %H:%M') }}
+    ({{ r.ativos }} produtos não cancelados) · venda pelas NFC-e de {{ vendas_de }} a {{ vendas_ate }}.</p>
+  {% endif %}
+  <div class="acoes nao-imprime" style="margin-bottom:0">
+    {% if usuario and usuario.pode_editar %}
+    <form method="post" action="/grupos/{{ corp.raiz }}/cadastro/atualizar" style="margin:0">
+      <button type="submit" class="secundario" {{ 'disabled' if not conexao_flex }}
+        title="{{ 'Lê de novo produtos e tributação do banco do Flex' if conexao_flex else 'Falta a conexão de leitura com o banco do Flex (RTP_FLEX_ERP_URL)' }}">Atualizar do Flex</button>
+    </form>
+    {% endif %}
+    {% if r %}<a class="botao secundario" href="/grupos/{{ corp.raiz }}/cadastro.xlsx?{{ consulta }}">Excel{{ ' (filtro atual)' if consulta }}</a>{% endif %}
+  </div>
+  {% if not conexao_flex %}<p class="suave" style="margin-bottom:0">Sem a conexão de leitura com o banco do Flex, o cadastro
+    é atualizado pelo importador (<code>python -m app.cli importar-cadastro-flex</code>).</p>{% endif %}
+</div>
+
+{% if not r %}
+<div class="card"><h2>Cadastro do Flex ainda não importado</h2>
+  <p class="suave">Assim que o cadastro de produtos e a tributação forem lidos do Flex, a revisão aparece aqui.</p></div>
+{% else %}
+<div class="card">
+  <div class="indicadores">
+    {% for chave, rotulo in situacoes.items() %}{% set n = r.por_situacao[chave] %}
+    <a class="indicador {{ 'escolhido' if situacao == chave }}" href="?situacao={{ chave }}{{ '&sem_venda=1' if sem_venda }}">
+      <div class="rotulo"><span class="situacao {{ chave }}">{{ rotulo }}</span></div>
+      <div class="valor">{{ n[1] }} <small class="suave" style="font-size:12px;font-weight:500">com venda</small></div>
+      <div class="suave">de {{ n[0] }} no cadastro · {{ n[2]|brl }}{% if r.venda_total %} ({{ (n[2] / r.venda_total * 100)|pct }} da venda){% endif %}</div>
+    </a>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="card">
+  <form method="get" class="acoes">
+    <select name="situacao" style="max-width:340px">
+      <option value="">Todas as divergências</option>
+      {% for chave, rotulo in situacoes.items() %}<option value="{{ chave }}" {{ 'selected' if situacao == chave }}>{{ rotulo }}</option>{% endfor %}
+    </select>
+    <input name="q" value="{{ q }}" placeholder="Buscar por código, descrição, NCM, código de tributação ou grupo" style="max-width:360px">
+    <label class="check"><input type="checkbox" name="sem_venda" value="1" {{ 'checked' if sem_venda }}> Incluir produtos sem venda</label>
+    <button type="submit" class="secundario">Filtrar</button>
+    {% if situacao or q or sem_venda %}<a href="?">Limpar filtro</a>{% endif %}
+  </form>
+  <h2>Produtos com o código de tributação divergente — maior venda primeiro</h2>
+  {% include "_paginacao.html" %}
+  <div class="tabela"><table>
+    <tr><th class="txt">Produto e situação</th><th>Venda NFC-e</th><th class="txt">NCM × código de tributação</th>
+        <th class="txt">Tributação na venda hoje (código atual)</th>
+        <th class="txt">Pelos códigos do NCM do produto</th><th class="txt">PIS/COFINS esperado (tabela do NCM)</th></tr>
+    {% for l in pag.itens %}
+    <tr>
+      <td class="txt quebra produto">{{ l.descricao }}<br><span class="suave">{{ l.codigo }}{{ ' · ' ~ l.grupo if l.grupo }}</span>
+        <br><span class="situacao {{ l.situacao }}">{{ situacoes[l.situacao] }}</span></td>
+      <td>{{ l.venda|brl if l.venda else '—' }}</td>
+      <td class="txt codigo-trib">NCM {{ l.ncm or '—' }}<br>cód. {% if l.fora_do_padrao %}{{ l.trib }} <span class="suave">(sem NCM)</span>
+        {%- elif l.ncm_do_codigo != l.ncm %}<span class="difere">{{ l.ncm_do_codigo }}</span>{{ l.trib[8:] }}
+        {%- else %}{{ l.trib }}{% endif %}</td>
+      <td class="txt trib">{{ l.tributacao_atual }}</td>
+      <td class="txt trib">{% for cod, t in l.codigos_do_ncm %}<div{{ ' style="margin-top:6px"'|safe if not loop.first }}><span class="codigos">{{ cod }}</span><br>{{ t }}</div>
+        {%- else %}<span class="suave">{{ 'nenhum código para este NCM' if l.ncm_do_codigo != l.ncm else '—' }}</span>{% endfor %}</td>
+      <td class="txt">{{ l.pis_esperado or '—' }}</td>
+    </tr>
+    {% else %}<tr><td colspan="6" class="txt suave">{{ 'Nenhum produto com esse filtro.' if total_produtos else 'Nenhuma divergência no cadastro.' }}</td></tr>{% endfor %}
+  </table></div>
+  {% include "_paginacao.html" %}
+</div>
+{% endif %}
+{% endblock %}

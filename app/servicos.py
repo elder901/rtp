@@ -324,6 +324,39 @@ def importar_vendas_erp(s: Session, e: models.Empresa, arquivos, cupons: dict[st
     return relatorio
 
 
+def gravar_cadastro_flex(s: Session, raiz: str, cadastro, origem: str) -> models.CadastroFlex:
+    """Grava (substitui) o retrato do cadastro do Flex da empresa (ingest/cadastro_flex.CadastroFlex)."""
+    reg = s.scalar(select(models.CadastroFlex).where(models.CadastroFlex.raiz == raiz))
+    reg = reg or models.CadastroFlex(raiz=raiz)
+    reg.origem, reg.produtos, reg.dados_gz = origem[:40], len(cadastro.produtos), cadastro.para_json()
+    reg.atualizado_em = datetime.now()
+    s.add(reg)
+    return reg
+
+
+def cadastro_flex(s: Session, raiz: str):
+    """(CadastroFlex, quando foi lido) da empresa, ou None se ainda não foi importado."""
+    from app.ingest.cadastro_flex import CadastroFlex
+
+    reg = s.scalar(select(models.CadastroFlex).where(models.CadastroFlex.raiz == raiz))
+    return (CadastroFlex.de_json(reg.dados_gz), reg.atualizado_em) if reg else None
+
+
+def vendas_nfce_por_codigo(s: Session, raiz: str) -> tuple[dict[str, Decimal], str, str]:
+    """Venda pelas NFC-e consolidadas dos estabelecimentos da empresa, por código de produto, e o período (primeira
+    e última competência)."""
+    C = models.ConsolidadoNFCe
+    ids = [e.id for e in estabelecimentos_da_raiz(s, raiz)]
+    vendas: dict[str, Decimal] = {}
+    competencias = []
+    for reg in s.scalars(select(C).where(C.empresa_id.in_(ids))):
+        competencias.append(reg.competencia)
+        for it in de_json(reg.itens_gz).itens.values():
+            codigo = it.codigo.lstrip("0") if it.codigo.isdigit() else it.codigo     # como no cadastro do Flex
+            vendas[codigo] = vendas.get(codigo, Decimal(0)) + it.valor_operacao
+    return vendas, min(competencias, default=""), max(competencias, default="")
+
+
 ORIGEM_ERP = "erp:"
 
 

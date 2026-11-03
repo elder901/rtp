@@ -102,6 +102,19 @@ class ConsolidadoNFCe(Base):
     atualizado_em: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
+class CadastroFlex(Base):
+    """Retrato do cadastro de produtos e da tributação do ERP Flex de uma empresa (raiz do CNPJ), para a revisão de
+    cadastro (ingest/cadastro_flex.py, relatorios/cadastro.py). Cada atualização substitui o anterior."""
+    __tablename__ = "cadastro_flex"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    raiz: Mapped[str] = mapped_column(String(8), unique=True)
+    origem: Mapped[str] = mapped_column(String(40))            # banco | arquivos
+    produtos: Mapped[int] = mapped_column(Integer)
+    dados_gz: Mapped[bytes] = mapped_column(LargeBinary)       # JSON compactado (CadastroFlex.para_json)
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
 class EscrituracaoArquivo(Base):
     """Um SPED importado (ingest/sped.py): EFD ICMS/IPI ('fiscal') ou EFD-Contribuições ('contribuicoes') de um
     estabelecimento num mês. Mês com o arquivo importado tem as notas de entrada e os créditos que a empresa de fato
