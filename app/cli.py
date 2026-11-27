@@ -175,6 +175,35 @@ def cmd_importar_cadastro_flex(a):
           f"tributação com venda no PDV, {len(cadastro.ncm_pis)} NCMs na tabela de PIS/COFINS.")
 
 
+def cmd_importar_perdas_flex(a):
+    from app.config import settings
+    from app.ingest import perdas_flex
+    from app.ingest.cadastro_flex import MAX_LINHAS_CONSULTA
+    from app.ingest.flex_banco import ErroFonte, FonteFlex
+
+    raiz = servicos.so_digitos(a.raiz)[:8]
+    inicio, fim = a.inicio.isoformat(), a.fim.isoformat()
+    if a.consulta:
+        print(f"-- Perdas por produto (em páginas: acrescente LIMIT {MAX_LINHAS_CONSULTA} OFFSET 0, ...)\n"
+              f"{perdas_flex.CONSULTA.format(inicio=inicio, fim=fim)}")
+        return
+    try:
+        if a.arquivos:
+            perdas, origem = perdas_flex.ler_resultados(a.arquivos), "arquivos"
+        else:
+            with FonteFlex(url_erp=settings.flex_erp_url) as fonte:
+                perdas, origem = perdas_flex.ler_do_banco(fonte, inicio, fim), "banco"
+    except (ValueError, ErroFonte) as erro:
+        sys.exit(str(erro))
+    with db.sessao() as s:
+        if not servicos.estabelecimentos_da_raiz(s, raiz):
+            sys.exit(f"Nenhuma empresa com a raiz {raiz}.")
+        servicos.gravar_perdas_estoque(s, raiz, perdas, a.inicio, a.fim, origem)
+    total = sum(perdas_flex.perdido_por_produto(perdas).values())
+    print(f"Perdas de {inicio} a {fim} gravadas: {len(perdas)} produtos, R$ {total:,.2f} a custo "
+          f"(perdas emitidas + faltas líquidas de sobras).")
+
+
 def cmd_revisao_classificacao(a):
     from app.relatorios import revisao
 
@@ -719,6 +748,15 @@ def main(argv: list[str] | None = None):
     pc2.add_argument("arquivos", nargs="*", type=Path,
                      help="resultados das consultas em JSON; sem arquivos, lê direto do banco (RTP_FLEX_ERP_URL)")
     pc2.set_defaults(func=cmd_importar_cadastro_flex)
+
+    pp2 = sub.add_parser("importar-perdas-flex", help="perdas de estoque do Flex por produto (anulação de crédito)")
+    pp2.add_argument("--raiz", required=True, help="raiz do CNPJ da empresa (8 dígitos)")
+    pp2.add_argument("--inicio", required=True, type=date.fromisoformat, help="AAAA-MM-DD")
+    pp2.add_argument("--fim", required=True, type=date.fromisoformat, help="AAAA-MM-DD")
+    pp2.add_argument("--consulta", action="store_true", help="só mostra a consulta a rodar no banco do ERP")
+    pp2.add_argument("arquivos", nargs="*", type=Path,
+                     help="resultados da consulta em JSON; sem arquivos, lê direto do banco (RTP_FLEX_ERP_URL)")
+    pp2.set_defaults(func=cmd_importar_perdas_flex)
 
     pv = sub.add_parser("revisao-classificacao", help="planilha de produtos por venda para a revisão fiscal")
     pv.add_argument("--raiz", required=True, help="8 primeiros dígitos do CNPJ")

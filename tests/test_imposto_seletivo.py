@@ -131,3 +131,18 @@ def test_aliquota_simulada_do_is_e_avisada():
     assert not oficial.imposto_seletivo_simulado and any("alíquotas oficiais" in t for t in oficial.alertas)
     assert simulado.imposto_seletivo_simulado
     assert any("SIMULADAS" in t for t in simulado.alertas) and not any("alíquotas oficiais" in t for t in simulado.alertas)
+
+
+def test_aliquota_simulada_do_is_vai_na_chamada():
+    """Desde a 1.7 a calculadora exige a alíquota do IS em aliquotasNominais: vai a da tabela simulada da Receita."""
+    from app.calculadora.client import CalculadoraRTC, Chave, aliquotas_is_simuladas
+
+    assert aliquotas_is_simuladas("22030000", "2027-01-15") == ({"adValorem": 3.0}, "")
+    assert aliquotas_is_simuladas("22030000", "2033-01-15") == ({"adValorem": 20.0}, "")
+    assert aliquotas_is_simuladas("24022000", "2033-01-15") == ({"adValorem": 29.0, "adRem": 2.13}, "VN")
+    assert aliquotas_is_simuladas("19059090", "2027-01-15") == ({}, "")
+    c = CalculadoraRTC("http://calculadora.teste/api")
+    c.imposto_seletivo = lambda ncm: {"tributadoPeloImpostoSeletivo": True}
+    item = c._item(1, Chave("24022000", "000", "000001", 2033, "000", "000001"), {"cbs": 11.3})
+    assert item["aliquotasNominais"] == {"cbs": 11.3, "impostoSeletivo": {"adValorem": 29.0, "adRem": 2.13}}
+    assert item["unidade"] == "VN" and item["impostoSeletivo"]["unidade"] == "VN"

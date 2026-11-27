@@ -324,6 +324,38 @@ def importar_vendas_erp(s: Session, e: models.Empresa, arquivos, cupons: dict[st
     return relatorio
 
 
+def gravar_perdas_estoque(s: Session, raiz: str, perdas, inicio: date, fim: date, origem: str):
+    """Grava (substitui) as perdas de estoque do Flex da empresa no período (ingest/perdas_flex.PerdaProduto)."""
+    from app.ingest import perdas_flex
+
+    reg = s.scalar(select(models.PerdasEstoque).where(models.PerdasEstoque.raiz == raiz))
+    reg = reg or models.PerdasEstoque(raiz=raiz)
+    reg.inicio, reg.fim, reg.origem, reg.dados_gz = inicio, fim, origem[:40], perdas_flex.para_json(perdas)
+    reg.atualizado_em = datetime.now()
+    s.add(reg)
+    return reg
+
+
+def aplicar_perdas(s: Session, raiz: str, a: Analise):
+    """Anula o crédito das mercadorias perdidas (engine/perdas.py), se as perdas do Flex foram importadas. O EAN de
+    cada código interno vem do cadastro do Flex e, sem ele, dos cupons."""
+    from app.engine import perdas as motor_perdas
+    from app.ingest import perdas_flex
+
+    reg = s.scalar(select(models.PerdasEstoque).where(models.PerdasEstoque.raiz == raiz))
+    if reg is None:
+        return None
+    eans: dict[str, str] = {}
+    for r in a.itens:
+        if r.direcao == "saida" and r.item.gtin:
+            codigo = r.item.codigo.lstrip("0") if r.item.codigo.isdigit() else r.item.codigo
+            eans.setdefault(codigo, r.item.gtin)
+    cadastro = cadastro_flex(s, raiz)
+    if cadastro:
+        eans.update({p.codigo: p.ean for p in cadastro[0].produtos if p.ean})
+    return motor_perdas.aplicar(a, perdas_flex.de_json(reg.dados_gz), eans)
+
+
 def gravar_cadastro_flex(s: Session, raiz: str, cadastro, origem: str) -> models.CadastroFlex:
     """Grava (substitui) o retrato do cadastro do Flex da empresa (ingest/cadastro_flex.CadastroFlex)."""
     reg = s.scalar(select(models.CadastroFlex).where(models.CadastroFlex.raiz == raiz))
@@ -548,6 +580,7 @@ def montar_analise(s: Session, e: models.Empresa, calculadora: CalculadoraRTC, i
         avisos = cobertura.alertas(cob, inicio, fim) + avisos_sped(fora, com_sped)
     a = analisar(empresa, docs, premissas_da_empresa(e, anos), calculadora, classificacoes(s, e),
                  creditos_escriturados=creditos)
+    aplicar_perdas(s, raiz_cnpj(e.cnpj), a)
     a.periodo = (inicio, fim)
     a.alertas[:0] = avisos
     return a
@@ -587,6 +620,7 @@ def montar_analise_grupo(s: Session, empresas: list[models.Empresa], calculadora
         ajustes.update(classificacoes(s, e))
     a = analisar(empresa_do_motor(matriz), docs, premissas_da_empresa(matriz), calculadora, ajustes,
                  estabelecimentos={e.cnpj for e in empresas}, creditos_escriturados=creditos)
+    aplicar_perdas(s, raiz, a)
     if internas:
         a.alertas.insert(0, f"{internas} nota(s) entre estabelecimentos do próprio grupo ficaram fora da visão "
                             f"consolidada: transferência interna não é compra nem venda da empresa como um todo.")

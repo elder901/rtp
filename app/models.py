@@ -1,10 +1,10 @@
 """Modelos persistidos. Toda tabela de negócio carrega empresa_id (base do multi-cliente da fase 4)."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import (JSON, Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String,
+from sqlalchemy import (JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String,
                         UniqueConstraint, func)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -112,6 +112,20 @@ class CadastroFlex(Base):
     origem: Mapped[str] = mapped_column(String(40))            # banco | arquivos
     produtos: Mapped[int] = mapped_column(Integer)
     dados_gz: Mapped[bytes] = mapped_column(LargeBinary)       # JSON compactado (CadastroFlex.para_json)
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class PerdasEstoque(Base):
+    """Perdas de estoque do ERP Flex por produto num período, de uma empresa (raiz do CNPJ), para anular o crédito
+    das mercadorias perdidas (ingest/perdas_flex.py, engine/perdas.py). Cada importação substitui a anterior."""
+    __tablename__ = "perdas_estoque"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    raiz: Mapped[str] = mapped_column(String(8), unique=True)
+    inicio: Mapped[date] = mapped_column(Date)
+    fim: Mapped[date] = mapped_column(Date)
+    origem: Mapped[str] = mapped_column(String(40))            # banco | arquivos
+    dados_gz: Mapped[bytes] = mapped_column(LargeBinary)       # JSON compactado (perdas_flex.para_json)
     atualizado_em: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
 

@@ -10,11 +10,14 @@ e é sinalizada para tratamento à parte.
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
 
 import httpx
 
@@ -28,6 +31,24 @@ PARALELO = 6
 # Capítulos NCM alcançados pelo Imposto Seletivo (LC 214/2025): preparações e bebidas (21, 22), fumo (24),
 # bens minerais (25 a 27), veículos, aeronaves e embarcações (87 a 89). Só esses são consultados na base oficial.
 CAPITULOS_IS = {"21", "22", "24", "25", "26", "27", "87", "88", "89"}
+
+
+@lru_cache
+def _tabela_is() -> dict:
+    return json.loads(Path(__file__).with_name("is_simulado.json").read_text(encoding="utf-8"))
+
+
+def aliquotas_is_simuladas(ncm: str, data: str) -> tuple[dict, str]:
+    """Alíquotas nominais do IS a informar à calculadora ({"adValorem": %, "adRem": R$ por unidade}) e a unidade do
+    ad rem, pela tabela simulada da própria Receita (is_simulado.json; desde a 1.7 a base oficial não traz mais os
+    valores e quem chama informa). Procura o NCM e, sem ele, a posição (4 dígitos)."""
+    tabela, nominais, unidade = _tabela_is(), {}, ""
+    for campo, chave in (("ad_valorem", "adValorem"), ("ad_rem", "adRem")):
+        for inicio, fim, valor, *resto in tabela[campo].get(ncm) or tabela[campo].get(ncm[:4]) or []:
+            if inicio <= data <= fim:
+                nominais[chave] = valor
+                unidade = resto[0] if resto else unidade
+    return nominais, unidade
 
 
 @dataclass(frozen=True)
@@ -301,7 +322,10 @@ class CalculadoraRTC:
         if c.is_cst:
             # Base do IS = R$ 1.000 e 1 unidade do IS: separa a parte ad valorem (%) da ad rem (R$ por unidade).
             info = self.imposto_seletivo(c.ncm) or {}
-            unidade = info.get("unidade") or "UN"
+            nominais_is, unidade_ad_rem = aliquotas_is_simuladas(c.ncm, f"{c.ano}-01-15")
+            if nominais_is:
+                item["aliquotasNominais"] = {**nominais, "impostoSeletivo": nominais_is}
+            unidade = unidade_ad_rem or info.get("unidade") or "UN"
             item.update(unidade=unidade, impostoSeletivo={"cst": c.is_cst, "cClassTrib": c.is_cclasstrib,
                                                           "baseCalculo": float(BASE_REF), "quantidade": 1,
                                                           "unidade": unidade})

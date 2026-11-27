@@ -938,7 +938,8 @@ def _trava(chave: tuple) -> threading.Lock:
 
 
 def _assinatura_das_notas(s, e: models.Empresa) -> tuple:
-    """Muda quando entram notas, NFC-e consolidadas ou SPED, ou quando muda a calculadora ou a sua base de regras."""
+    """Muda quando entram notas, NFC-e consolidadas, SPED ou perdas do Flex, ou quando muda a calculadora ou a sua
+    base de regras."""
     D = models.DocumentoFiscal
     docs = (*s.execute(select(func.count(), func.max(D.id)).where(D.empresa_id == e.id)).one(),
             s.scalar(select(func.count()).where(D.empresa_id == e.id, D.situacao == "completo")))
@@ -946,7 +947,10 @@ def _assinatura_das_notas(s, e: models.Empresa) -> tuple:
         models.ConsolidadoNFCe.cupons)).where(models.ConsolidadoNFCe.empresa_id == e.id)).one()
     sped = s.execute(select(func.count(), func.max(models.EscrituracaoArquivo.importado_em))
                      .where(models.EscrituracaoArquivo.empresa_id == e.id)).one()
-    return (tuple(docs), tuple(nfce), tuple(sped), settings.calculadora_url,
+    raiz = servicos.raiz_cnpj(e.cnpj)                  # perdas do Flex e o EAN dos produtos (anulação de crédito)
+    flex = (s.scalar(select(models.PerdasEstoque.atualizado_em).where(models.PerdasEstoque.raiz == raiz)),
+            s.scalar(select(models.CadastroFlex.atualizado_em).where(models.CadastroFlex.raiz == raiz)))
+    return (tuple(docs), tuple(nfce), tuple(sped), flex, settings.calculadora_url,
             calculadora.identificacao().get("versao_base"))  # nova base de regras (ex.: alíquotas publicadas)
 
 
