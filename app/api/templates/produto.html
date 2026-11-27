@@ -17,6 +17,21 @@
   {% include "_filtros.html" %}
 </div>
 
+{% if oficial and oficial.info %}{% set i = oficial.info %}{% set f = oficial.fundamento %}
+<div class="card">
+  <h2 style="margin-top:0">Classificação {{ p.cclasstrib }} na calculadora oficial</h2>
+  <p style="margin-top:0">{{ i.descricao }} — <b>{{ i.descricaoTratamentoTributario }}</b>
+    {%- if i.possuiPercentualReducao %} (redução de {{ i.percentualReducaoCbs|int }}% na CBS e de
+    {{ i.percentualReducaoIbsUf|int }}% no IBS){% endif %}.</p>
+  <p class="suave">Crédito para quem compra: CBS {{ 'sim' if i.indicaApropriacaoCreditoAdquirenteCbs else 'não' }} ·
+    IBS {{ 'sim' if i.indicaApropriacaoCreditoAdquirenteIbs else 'não' }} · crédito das compras deste produto:
+    <b>{{ (i.creditoOperacaoAntecedente or '—')|lower }}</b>
+    {%- if i.indicaCreditoPresumidoAdquirente %} · dá crédito presumido a quem compra{% endif %}.</p>
+  {% if f %}<details><summary>Fundamentação legal: LC 214/2025, {{ f.textoCurto }}</summary>
+    <p style="white-space:pre-line">{{ f.texto }}</p></details>{% endif %}
+</div>
+{% endif %}
+
 <div class="card">
   <div class="indicadores">
     <div class="indicador"><div class="rotulo">Preço de venda (por {{ p.unidade_venda or 'unidade' }})</div><div class="valor">{{ p.preco_venda_unit|brl if p.preco_venda_unit else '—' }}</div></div>

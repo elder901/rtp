@@ -256,3 +256,22 @@ def test_cbs_padrao_e_a_calculada_pelo_tcu(monkeypatch):
     p = premissas.Premissas()
     assert p.cbs_referencia == D("11.3")
     assert p.aliquotas_nominais(2027)["cbs"] == 11.2 and p.aliquotas_nominais(2029)["cbs"] == 11.3
+
+
+def test_indicadores_oficiais_de_credito():
+    """Classificação em que a calculadora não dá crédito ao adquirente fica sem crédito de CBS/IBS; venda com
+    classificação que anula o crédito anterior vira alerta."""
+    class Calculadora(CalculadoraFake):
+        def indicadores_classificacao(self, cclasstrib, data="2027-01-01"):
+            if cclasstrib == "000001":
+                return {"descricao": "Teste sem crédito", "indicaApropriacaoCreditoAdquirenteCbs": False,
+                        "indicaApropriacaoCreditoAdquirenteIbs": True, "creditoOperacaoAntecedente": "Anulação"}
+            return {}
+
+    docs = ler_caminho(FX).documentos
+    empresa = Empresa("11222333000181", "LOJA TESTE", "real", "SP", 3550308)
+    a = analisar(empresa, docs, Premissas(anos=[2027, 2033]), Calculadora(), {"V-ARZ5": ("200", "200003")})
+    v = _item(a, "NB-01").anos[2033]
+    assert v.creditos == v.ibs                          # sem a CBS: o indicador da CBS diz que não credita
+    assert any("não dá crédito ao adquirente" in t and "000001 (Teste sem crédito)" in t for t in a.alertas)
+    assert any("anula o crédito da operação anterior" in t for t in a.alertas)

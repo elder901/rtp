@@ -169,6 +169,24 @@ class Classificacoes:
         return None
 
 
+def _alertas_indicadores(sem_credito: dict[str, Decimal], anula_credito: dict[str, Decimal],
+                         indicadores: dict[str, dict], ano: int, alertas: list[str]):
+    """Efeitos dos indicadores de crédito da calculadora oficial que mudam o resultado e pedem conferência."""
+    def nome(c: str) -> str:
+        return f"{c} ({(indicadores.get(c) or {}).get('descricao', '')[:60]})"
+
+    if sem_credito:
+        maiores = sorted(sem_credito, key=sem_credito.get, reverse=True)[:3]
+        alertas.append(f"Compras com classificação em que a calculadora oficial não dá crédito ao adquirente: "
+                       f"R$ {_numero_br(sum(sem_credito.values()))} de CBS/IBS sem crédito em {ano} "
+                       f"(ex.: {'; '.join(nome(c) for c in maiores)}). Confira a classificação do fornecedor.")
+    if anula_credito:
+        maiores = sorted(anula_credito, key=anula_credito.get, reverse=True)[:3]
+        alertas.append(f"Vendas com classificação que anula o crédito da operação anterior (R$ "
+                       f"{_numero_br(sum(anula_credito.values()))}; ex.: {'; '.join(nome(c) for c in maiores)}): o "
+                       f"crédito das compras dessas mercadorias precisa ser estornado — confira; a análise não o tira.")
+
+
 def _numero_br(n: Decimal, casas: int = 2) -> str:
     return f"{n:,.{casas}f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
@@ -514,9 +532,26 @@ def analisar(empresa: Empresa, documentos: list[Documento], premissas: Premissas
                                                                  empresa.cod_municipio)
     aliquotas = calculadora.aliquotas(chaves, nominais, empresa.uf, empresa.cod_municipio) if chaves else {}
 
+    # Indicadores oficiais de cada classificação (calculadora): se o adquirente se credita da CBS e do IBS e se a
+    # venda mantém ou anula o crédito da operação anterior. Sem resposta, vale a regra geral (crédito amplo).
+    indicadores: dict[str, dict] = {}
+
+    def indicador(cclasstrib: str) -> dict:
+        if cclasstrib not in indicadores:
+            try:
+                indicadores[cclasstrib] = (calculadora.indicadores_classificacao(cclasstrib)
+                                           if hasattr(calculadora, "indicadores_classificacao") else {})
+            except (CalculadoraIndisponivel, ErroCalculadora):
+                indicadores[cclasstrib] = {}
+        return indicadores[cclasstrib]
+
+    sem_credito: dict[str, Decimal] = defaultdict(Decimal)        # cClassTrib -> CBS/IBS sem crédito (último ano)
+    anula_credito: dict[str, Decimal] = defaultdict(Decimal)      # cClassTrib -> venda que anula o crédito anterior
     resultados = []
     for direcao, doc, item, contraparte, classif in pendentes:
         r = ResultadoItem(direcao, doc, item, contraparte, classif, atual=ValoresCenario(ZERO))
+        if direcao == "saida" and indicador(classif.cclasstrib).get("creditoOperacaoAntecedente") == "Anulação":
+            anula_credito[classif.cclasstrib] += item.valor_liquido
         fornecedor_regular = contraparte.regime == "normal"
         escriturado = (creditos_escriturados or {}).get((doc.chave, item.n_item)) if direcao == "entrada" else None
         icms_hoje = escriturado[0] if escriturado and escriturado[0] is not None else _icms_creditavel(item, contraparte)
@@ -559,13 +594,20 @@ def analisar(empresa: Empresa, documentos: list[Documento], premissas: Premissas
             tributos, cbs, ibs = _tributos_reforma(item, ano, aliq, valor_is)
             cred = ZERO
             if direcao == "entrada" and empresa.regime != "simples":
-                # Crédito amplo de CBS/IBS + ICMS residual da transição.
-                cred = cbs + ibs + (icms_hoje * t.fator_icms_iss
-                                    * escala_preco(item, ano)).quantize(Decimal("0.01"))
+                # Crédito amplo de CBS/IBS + ICMS residual da transição, menos o que a classificação oficial não deixa
+                # o adquirente creditar.
+                info = indicador(classif.cclasstrib)
+                cbs_cred = cbs if info.get("indicaApropriacaoCreditoAdquirenteCbs", True) or not cbs else ZERO
+                ibs_cred = ibs if info.get("indicaApropriacaoCreditoAdquirenteIbs", True) or not ibs else ZERO
+                if ano == premissas.anos[-1] and (cbs - cbs_cred) + (ibs - ibs_cred):
+                    sem_credito[classif.cclasstrib] += (cbs - cbs_cred) + (ibs - ibs_cred)
+                cred = cbs_cred + ibs_cred + (icms_hoje * t.fator_icms_iss
+                                              * escala_preco(item, ano)).quantize(Decimal("0.01"))
             r.anos[ano] = ValoresCenario(tributos, cred, cbs, ibs, valor_is)
         resultados.append(r)
 
     _alertas_gerais(resultados, empresa, alertas, ignorados)
+    _alertas_indicadores(sem_credito, anula_credito, indicadores, premissas.anos[-1], alertas)
     alertas.extend(_aviso_devolucoes(devolvido, validos))
     _alertas_is(resultados, premissas, alertas, avisos_is, is_simulado)
     ident = calculadora.identificacao() if hasattr(calculadora, "identificacao") else {}

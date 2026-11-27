@@ -66,6 +66,14 @@ class CalculadoraFake:
     # NCMs dos anexos de redução que o fake conhece (arroz na cesta básica); fora dos anexos, sem restrição de NCM.
     ANEXOS = {"200003": ("1006",), "200014": (), "200034": (), "200035": ()}
 
+    def indicadores_classificacao(self, cclasstrib, data="2027-01-01"):
+        return {"descricao": f"Classificação {cclasstrib}", "descricaoTratamentoTributario": "Tributação integral",
+                "indicaApropriacaoCreditoAdquirenteCbs": True, "indicaApropriacaoCreditoAdquirenteIbs": True,
+                "creditoOperacaoAntecedente": "Manutenção"}
+
+    def fundamentacao(self, cst, cclasstrib, data="2027-01-01"):
+        return {"textoCurto": "Art. 4º", "texto": "Art. 4º Texto de teste da fundamentação."}
+
     def ncm_aplicavel(self, cclasstrib, ncm, data="2027-01-01"):
         prefixos = self.ANEXOS.get(cclasstrib)
         return True if prefixos is None else ncm.startswith(prefixos)

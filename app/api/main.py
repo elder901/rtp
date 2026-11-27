@@ -1180,6 +1180,18 @@ async def tela_produtos(request: Request, empresa_id: int, ano: int | None = Non
     return _pagina_produtos(request, e, a, f"/empresas/{empresa_id}", ano, inicio, fim, q, multi, pagina)
 
 
+def _classificacao_oficial(cclasstrib: str) -> dict:
+    """Tratamento oficial da classificação e a fundamentação legal (calculadora); vazio sem a calculadora. O CST são
+    os três primeiros dígitos do cClassTrib."""
+    if not cclasstrib or not hasattr(calculadora, "indicadores_classificacao"):
+        return {}
+    try:
+        return {"info": calculadora.indicadores_classificacao(cclasstrib),
+                "fundamento": calculadora.fundamentacao(cclasstrib[:3], cclasstrib)}
+    except (CalculadoraIndisponivel, ErroCalculadora):
+        return {}
+
+
 def _pagina_produto(request: Request, e, a, base: str, chave: str, ano: int | None, inicio: str | None,
                     fim: str | None, **extra):
     ano = _ano(ano, a)
@@ -1189,7 +1201,8 @@ def _pagina_produto(request: Request, e, a, base: str, chave: str, ano: int | No
     compras = sorted(produto.compras, key=lambda c: (c.unidade, c.custo_unit_precos_hoje or 0))
     maior = max((max(c.custo_unit_atual or 0, c.custo_unit_precos_hoje or 0) for c in compras), default=0) or 1
     return _render(request, "produto.html", e=e, base=base, a=a, aba="produtos", ano=ano, p=produto, compras=compras,
-                   maior=maior, inicio=inicio or "", fim=fim or "", **extra)
+                   maior=maior, inicio=inicio or "", fim=fim or "", oficial=_classificacao_oficial(produto.cclasstrib),
+                   **extra)
 
 
 @app.get("/empresas/{empresa_id}/produtos/{chave}", response_class=HTMLResponse)

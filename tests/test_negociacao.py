@@ -86,6 +86,7 @@ def test_telas_excel_e_cache(banco, monkeypatch):
     assert "UTILIDADES PEQUENA ME" in detalhe.text and "88,00" in detalhe.text
     produto = c.get(f"/empresas/{id_}/produtos/ean:{NOTEBOOK}?ano=2033")
     assert produto.status_code == 200 and "melhor em 2033" in produto.text
+    assert "na calculadora oficial" in produto.text and "LC 214/2025, Art. 4º" in produto.text
     assert "NOTEBOOK" in c.get(f"/empresas/{id_}/produtos?ano=2027").text
     assert c.get(f"/empresas/{id_}/fornecedores/00000000000000").status_code == 404
 

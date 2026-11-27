@@ -205,6 +205,30 @@ class CalculadoraRTC:
                 self._cache_dados[chave] = (partes[-1] + (f" — {partes[0]}" if len(partes) > 1 else "")) if partes else ""
         return self._cache_dados[chave]
 
+    def indicadores_classificacao(self, cclasstrib: str, data: str = "2027-01-01") -> dict:
+        """Tratamento oficial da classificação na data: descrição, reduções e os indicadores de crédito
+        (indicaApropriacaoCreditoAdquirenteCbs/Ibs, creditoOperacaoAntecedente: Manutenção ou Anulação, crédito
+        presumido). Vazio se a calculadora não conhece a classificação."""
+        chave = ("classtrib", cclasstrib, data)
+        if chave not in self._cache_dados:
+            try:
+                r = self.http.get(f"{self.base_url}/calculadora/dados-abertos/classificacoes-tributarias/cbs-ibs/"
+                                  f"class-trib/{cclasstrib}", params={"data": data})
+            except httpx.HTTPError as e:
+                raise CalculadoraIndisponivel(f"calculadora indisponível em {self.base_url}: {e}") from e
+            if r.status_code not in (200, 400, 404):
+                raise ErroCalculadora(f"HTTP {r.status_code} em class-trib/{cclasstrib}: {r.text[:200]}")
+            self._cache_dados[chave] = r.json() if r.status_code == 200 else {}
+        return self._cache_dados[chave]
+
+    def fundamentacao(self, cst: str, cclasstrib: str, data: str = "2027-01-01") -> dict:
+        """Fundamentação legal da classificação na LC 214/2025: textoCurto ("Art. 125"), texto e referenciaNormativa."""
+        chave = ("fundamentacoes", data)
+        if chave not in self._cache_dados:
+            self._cache_dados[chave] = {(f["codigoSituacaoTributaria"], f["codigoClassificacaoTributaria"]): f
+                                        for f in self._dados_abertos("fundamentacoes-legais", data=data)}
+        return self._cache_dados[chave].get((cst, cclasstrib)) or {}
+
     def situacoes_tributarias(self, data: str = "2027-01-01") -> dict[str, dict]:
         """CST -> {descricao, classificacoes: {cClassTrib: descricao}} válidos para NF-e na data."""
         chave = ("situacoes", data)
