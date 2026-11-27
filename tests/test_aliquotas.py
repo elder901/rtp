@@ -64,7 +64,7 @@ def test_oficial_tem_precedencia_e_premissa_cobre_o_que_falta():
     assert u33["aliquotas"]["cbs"] == 8.8 and u33["origens"]["cbs"] == "premissa"
     nb = next(r for r in a.itens if r.item.codigo == "NB-01")
     assert nb.anos[2027].cbs == (D("744.15") * D("0.09")).quantize(D("0.01"))
-    assert any("ainda não publicadas" in t for t in a.alertas)
+    assert any("pelas premissas (a calculadora oficial só traz as de 2026)" in t for t in a.alertas)
     premissas = {l["premissa"]: l["valor"] for l in agregacao.premissas(a)}
     assert "9.00 (oficial)" in premissas["Alíquotas nominais 2027 (CBS / IBS UF / IBS mun.)"]
 

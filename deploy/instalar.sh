@@ -14,7 +14,7 @@ PYTHON=3.14
 
 echo "== Pacotes do sistema"
 apt-get update -qq
-apt-get install -y -qq openjdk-21-jre-headless caddy curl rsync >/dev/null
+apt-get install -y -qq caddy curl rsync python3 >/dev/null
 if ! command -v uv >/dev/null; then
     curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin INSTALLER_NO_MODIFY_PATH=1 sh
 fi
@@ -27,6 +27,18 @@ rsync -a --delete --exclude .git --exclude .venv --exclude dados --exclude .env 
 [ -f "$DESTINO/.env" ] || cp "$ORIGEM/deploy/env.exemplo" "$DESTINO/.env"
 chown -R rtp:rtp "$DESTINO"
 chmod 600 "$DESTINO/.env"
+
+echo "== Java 25 portátil para a calculadora (Eclipse Temurin, conferido pela soma SHA-256)"
+JRE_DIR="$DESTINO/dados/calculadora/jre"
+if ! ls "$JRE_DIR"/jdk-25*/bin/java >/dev/null 2>&1; then
+    INFO=$(curl -s "https://api.adoptium.net/v3/assets/latest/25/hotspot?architecture=x64&image_type=jre&os=linux&vendor=eclipse")
+    LINK=$(echo "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["binary"]["package"]["link"])')
+    SOMA=$(echo "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["binary"]["package"]["checksum"])')
+    curl -sL -o /tmp/jre25.tar.gz "$LINK"
+    echo "$SOMA  /tmp/jre25.tar.gz" | sha256sum -c -
+    mkdir -p "$JRE_DIR" && tar -xzf /tmp/jre25.tar.gz -C "$JRE_DIR" && rm /tmp/jre25.tar.gz
+    chown -R rtp:rtp "$JRE_DIR"
+fi
 
 echo "== Python $PYTHON e dependências"
 sudo -u rtp -H bash -c "cd $DESTINO && uv venv -q --allow-existing --python $PYTHON .venv \

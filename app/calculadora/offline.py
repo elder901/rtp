@@ -2,8 +2,8 @@
 
 O pacote oficial (calculadora.zip, ~340 MB, armazenamento do SERPRO) é obtido pelo portal da Receita em
 {calculadora pública}/calculadora/download/url. Dele usamos só o motor de CBS/IBS (api-regime-geral.jar,
-Spring Boot, Java 21) e a base de regras (calculadora-pro.db) — sem o WSL do instalador oficial. O Java 21 fica
-portátil em dados/calculadora/jre.
+Spring Boot; Java 25 desde a versão 1.7) e a base de regras (calculadora-pro.db) — sem o WSL do instalador oficial.
+O Java fica portátil em dados/calculadora/jre (Eclipse Temurin; vale o de versão mais alta).
 
 Atualização (comando `calculadora atualizar`):
   1. compara o ETag do pacote oficial com o da versão instalada (e o /versao/status da própria calculadora);
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -161,7 +162,7 @@ Extraído sem alterações do pacote oficial distribuído pelo portal da Receita
 
 ## Compilar
 
-Com Java 21 (o portátil está em `dados/calculadora/jre`):
+Com Java 25 (o portátil está em `dados/calculadora/jre`):
 
 ```bash
 cd backend
@@ -184,14 +185,25 @@ verificação jurídica.
 
 # --- Processo ----------------------------------------------------------------------------------------------------
 
+# Opções da JVM para a calculadora: IPv4 (o cliente fala com 127.0.0.1) e a mitigação da vulnerabilidade do
+# OpenJDK de 17/11/2026 que a Receita aplica desde a versão 1.7.1 (-XX:-UseBASE64Intrinsics).
+OPCOES_JVM = ["-Djava.net.preferIPv4Stack=true", "-XX:-UseBASE64Intrinsics"]
+
+
+def _versao_java(caminho: Path) -> tuple[int, ...]:
+    """jdk-25.0.5.1+2-jre -> (25, 0, 5, 1, 2): a pasta de versão mais alta ganha (ordem de texto põe 9 depois de 25)."""
+    nome = caminho.parent.parent.name
+    return tuple(int(n) for n in re.findall(r"\d+", nome)) or (0,)
+
+
 def java() -> Path:
-    candidatos = sorted((PASTA / "jre").glob("*/bin/java.exe")) + sorted((PASTA / "jre").glob("*/bin/java"))
+    candidatos = list((PASTA / "jre").glob("*/bin/java.exe")) + list((PASTA / "jre").glob("*/bin/java"))
     if candidatos:
-        return candidatos[-1]
+        return max(candidatos, key=_versao_java)
     sistema = shutil.which("java")
     if sistema:
         return Path(sistema)
-    raise ErroOffline("Java 21 não encontrado em dados/calculadora/jre nem no PATH.")
+    raise ErroOffline("Java 25 não encontrado em dados/calculadora/jre nem no PATH.")
 
 
 def iniciar(pasta_versao: Path, porta_api: int = PORTA_API, porta_gestao: int = PORTA_GESTAO) -> int:
@@ -201,7 +213,7 @@ def iniciar(pasta_versao: Path, porta_api: int = PORTA_API, porta_gestao: int = 
     log = open(logs / f"calculadora-{porta_api}.log", "ab")
     flags = (subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000008) if os.name == "nt" else 0  # DETACHED_PROCESS
     proc = subprocess.Popen(
-        [str(java().resolve()), "-Djava.net.preferIPv4Stack=true", "-jar", "api-regime-geral.jar",
+        [str(java().resolve()), *OPCOES_JVM, "-jar", "api-regime-geral.jar",
          "--spring.profiles.active=offline", f"--server.port={porta_api}", f"--management.server.port={porta_gestao}"],
         cwd=pasta_versao, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
         creationflags=flags, start_new_session=os.name != "nt")
@@ -216,7 +228,7 @@ def executar_primeiro_plano() -> int:
         raise ErroOffline("Nenhuma versão instalada. Rode: python -m app.cli calculadora atualizar")
     if saudavel():
         raise ErroOffline(f"A calculadora já está no ar em {url_local()}.")
-    comando = [str(java().resolve()), "-Djava.net.preferIPv4Stack=true", "-jar", "api-regime-geral.jar",
+    comando = [str(java().resolve()), *OPCOES_JVM, "-jar", "api-regime-geral.jar",
                "--spring.profiles.active=offline", f"--server.port={PORTA_API}",
                f"--management.server.port={PORTA_GESTAO}"]
     try:

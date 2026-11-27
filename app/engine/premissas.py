@@ -1,7 +1,8 @@
 """Premissas da transição (EC 132/2023, ADCT arts. 125-133, e LC 214/2025).
 
-As alíquotas de referência de CBS e IBS ainda são estimativas: a calculadora RTC exige que, a partir de
-01/01/2027, quem chama informe as alíquotas nominais. Por isso todas ficam editáveis aqui.
+A calculadora RTC só tem alíquotas de referência até 2026: de 01/01/2027 em diante quem chama informa as alíquotas
+nominais (é assim no código aberto da Receita, não uma lacuna temporária). Por isso todas ficam aqui, editáveis por
+empresa, e precisam ser atualizadas à mão quando o Senado fixar cada uma.
 """
 from __future__ import annotations
 
@@ -23,6 +24,11 @@ class AnoTransicao:
     ibs_fixo_mun: Decimal | None = None
 
 
+# CBS de referência: 11,3% (11,3468%) calculada pelo TCU em 28/10/2026 para 2027, a confirmar por resolução do Senado
+# até dezembro; vale também para os anos seguintes até haver número oficial (em 2027-2028 a cobrada é 0,1 p.p. menor:
+# 11,2%). Antes era 8,8%, a estimativa dos exemplos da calculadora.
+CBS_REFERENCIA = D("11.3")
+
 TRANSICAO: dict[int, AnoTransicao] = {
     2027: AnoTransicao(2027, D("1"), D("0"), D("0"), D("0"), D("0.1"), D("0.05"), D("0.05")),
     2028: AnoTransicao(2028, D("1"), D("0"), D("0"), D("0"), D("0.1"), D("0.05"), D("0.05")),
@@ -36,8 +42,9 @@ TRANSICAO: dict[int, AnoTransicao] = {
 
 @dataclass
 class Premissas:
-    # Alíquotas de referência plenas (%), usadas nos exemplos do Swagger da calculadora (total 26,5%).
-    cbs_referencia: Decimal = D("8.8")
+    # Alíquotas de referência plenas (%): CBS em CBS_REFERENCIA; IBS por estimativa (8,85% + 8,85%), ainda sem cálculo
+    # oficial.
+    cbs_referencia: Decimal = field(default_factory=lambda: CBS_REFERENCIA)
     ibs_uf_referencia: Decimal = D("8.85")
     ibs_mun_referencia: Decimal = D("8.85")
     # Crédito de CBS/IBS que o adquirente aproveita de fornecedor do Simples (% do valor líquido).

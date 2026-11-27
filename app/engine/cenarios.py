@@ -571,9 +571,11 @@ def analisar(empresa: Empresa, documentos: list[Documento], premissas: Premissas
     ident = calculadora.identificacao() if hasattr(calculadora, "identificacao") else {}
     usadas = {ano: {"aliquotas": nominais[ano], "origens": origens[ano]} for ano in premissas.anos}
     if any(o != "oficial" for u in usadas.values() for o in u["origens"].values()):
-        alertas.append("Alíquotas de CBS/IBS de 2027 em diante ainda não publicadas na base oficial da calculadora: "
-                       "usadas as alíquotas de referência das premissas. Quando a Receita publicar, as oficiais passam "
-                       "a ser usadas automaticamente.")
+        ibs = premissas.ibs_uf_referencia + premissas.ibs_mun_referencia
+        alertas.append(f"Alíquotas de CBS/IBS de 2027 em diante pelas premissas (a calculadora oficial só traz as de "
+                       f"2026): CBS de referência {premissas.cbs_referencia}% (11,3% é a calculada pelo TCU, a confirmar "
+                       f"pelo Senado até dezembro; em 2027-2028 a cobrada é 0,1 p.p. menor) e IBS {ibs}% (estimativa). "
+                       f"Quando o Senado fixar, atualize as premissas.")
     return Analise(empresa, premissas, resultados, alertas, ignorados, ident, usadas,
                    imposto_seletivo_simulado=is_simulado)
 

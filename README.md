@@ -210,7 +210,7 @@ sinalizado. CSV: `chave;cst;cclasstrib` com chave `ean:...`, `cod:...` ou `ncm:.
 - **Alíquotas**: a base de regras da calculadora só tem as alíquotas de 2026 (teste); de 2027 em diante ela exige
   que quem chama as informe. Para cada ano o sistema consulta primeiro a alíquota oficial na calculadora (União,
   UF e município da empresa, usando a alíquota própria do ente quando houver) e só na falta usa a alíquota de
-  referência das premissas (padrão CBS 8,8% + IBS 17,7%). A origem de cada alíquota ("oficial" ou "premissa") aparece
+  referência das premissas (padrão CBS 11,3%, a calculada pelo TCU para 2027, + IBS 17,7% estimado). A origem de cada alíquota ("oficial" ou "premissa") aparece
   no painel e no Excel; quando a Receita publicar, as oficiais passam a valer sem mudança no sistema. As reduções por
   classificação são sempre da calculadora.
 - **Premissas** são só o que a calculadora precisa receber e que ainda não está em lei ou nos XMLs: alíquotas de

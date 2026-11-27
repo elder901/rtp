@@ -4,7 +4,7 @@
  usuários ── https://rtp.suaempresa.com.br ──► servidor na nuvem (Ubuntu)
                                                ├─ Caddy: HTTPS do domínio
                                                ├─ rtp: telas (só 127.0.0.1:8000)
-                                               └─ rtp-calculadora: calculadora oficial da Receita (Java 21)
+                                               └─ rtp-calculadora: calculadora oficial da Receita (Java 25)
                                                         │
                                                         ▼
                                                Supabase (PostgreSQL): banco do RTP

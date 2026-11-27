@@ -78,6 +78,15 @@ class CalculadoraFake:
                 "ambiente": "teste"}
 
 
+@pytest.fixture(autouse=True)
+def cbs_dos_exemplos(monkeypatch):
+    """Os testes de cálculo usam a CBS dos exemplos da calculadora (8,8%), não o padrão do sistema, que muda com o
+    Senado (teste próprio em test_cenarios)."""
+    from app.engine import premissas
+
+    monkeypatch.setattr(premissas, "CBS_REFERENCIA", D("8.8"))
+
+
 @pytest.fixture
 def banco(tmp_path):
     db.configurar(f"sqlite:///{tmp_path / 'teste.db'}")

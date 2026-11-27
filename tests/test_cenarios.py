@@ -247,3 +247,12 @@ def test_anexo_que_vale_so_para_um_produto_exige_a_descricao():
     assert (r.classificacao.cclasstrib, r.classificacao.origem) == ("000001", "padrao")
     aviso = next(t for t in a.alertas if t.startswith("Produtos com NCM em que o anexo"))
     assert "NCM 2106.90.90" in aviso and "R$ " in aviso
+
+
+def test_cbs_padrao_e_a_calculada_pelo_tcu(monkeypatch):
+    from app.engine import premissas
+
+    monkeypatch.undo()                                   # sem a CBS dos exemplos fixada pelo conftest
+    p = premissas.Premissas()
+    assert p.cbs_referencia == D("11.3")
+    assert p.aliquotas_nominais(2027)["cbs"] == 11.2 and p.aliquotas_nominais(2029)["cbs"] == 11.3
