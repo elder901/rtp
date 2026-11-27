@@ -69,6 +69,9 @@ class AliquotaEfetiva:
     reducao_pct: Decimal  # % de redução aplicada pela classificação (0 = tributação integral)
     memoria: str = ""
     erro: str = ""
+    # Quando a calculadora recusou a classificação ou o NCM (erro preenchido): o cClassTrib com que o item foi calculado
+    # no lugar — o anexo de redução do NCM ou 000001, tributação integral (cenarios.substituir_recusadas).
+    substituta: str = ""
     # Imposto Seletivo (alíquotas oficiais da base de regras)
     is_pct: Decimal = Decimal("0")          # ad valorem efetivamente cobrado nesta operação
     is_ad_rem: Decimal = Decimal("0")       # R$ por unidade do IS efetivamente cobrado nesta operação

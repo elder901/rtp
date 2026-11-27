@@ -141,6 +141,65 @@ def test_ncm_fora_da_tabela_vigente_gera_um_alerta_por_ncm():
                  NcmExtinto())
     avisos = [t for t in a.alertas if "84713012" in t]
     assert len(avisos) == 1 and "não existe na tabela NCM vigente" in avisos[0] and "2 item(ns)" in avisos[0]
+    # Em vez de CBS/IBS zerado: tributação integral pelas alíquotas nominais, com o erro registrado.
+    venda = _item(a, "V-NB01")
+    n = Premissas(anos=[2027, 2033]).aliquotas_nominais(2033)
+    al = venda.aliquotas[2033]
+    assert al.erro and al.substituta == "000001" and al.reducao_pct == 0
+    assert al.total == D(str(n["cbs"])) + D(str(n["ibsEstadual"])) + D(str(n["ibsMunicipal"]))
+    assert venda.anos[2033].cbs > 0 and "tributação integral pelas alíquotas nominais" in avisos[0]
+
+
+class RecusaForaDoArroz(CalculadoraFake):
+    """Como a calculadora oficial: recusa a cesta básica (200003) e o combustível monofásico (620006) para um NCM que
+    a classificação não admite."""
+
+    def aliquotas(self, chaves, nominais_por_ano, uf, municipio):
+        from app.calculadora.client import AliquotaEfetiva
+
+        out = super().aliquotas(chaves, nominais_por_ano, uf, municipio)
+        for c in out:
+            if c.cclasstrib in ("200003", "620006") and not c.ncm.startswith("1006"):
+                out[c] = AliquotaEfetiva(D(0), D(0), D(0), D(0), erro=f"HTTP 400: NCM {c.ncm} não vinculada à "
+                                                                      f"classificação tributária {c.cclasstrib}")
+        return out
+
+
+def test_classificacao_recusada_pela_calculadora_vira_integral_em_vez_de_zero():
+    docs = ler_caminho(FX).documentos
+    a = analisar(Empresa("11222333000181", "LOJA", "real", "SP", 3550308), docs, Premissas(anos=[2033]),
+                 RecusaForaDoArroz(), {"ean:7890000000017": ("200", "200003")})   # notebook como cesta básica
+    compra = _item(a, "NB-01")
+    assert (compra.classificacao.cclasstrib, compra.classificacao.origem) == ("200003", "manual")  # o ajuste fica
+    al = compra.aliquotas[2033]
+    assert al.erro and al.substituta == "000001"
+    v = compra.anos[2033]
+    assert (v.cbs, v.ibs) == (D("65.49"), D("131.71"))      # o mesmo da tributação integral, não zero
+    assert v.creditos == v.cbs + v.ibs
+    aviso = next(t for t in a.alertas if "recusou a classificação" in t)
+    assert "2 item(ns)" in aviso and "NCM 8471.30.12 com 200003 → 000001" in aviso
+
+
+def test_classificacao_recusada_usa_o_anexo_em_que_o_ncm_se_enquadra():
+    class NotebookNaHigiene(RecusaForaDoArroz):
+        ANEXOS = {**CalculadoraFake.ANEXOS, "200035": ("8471",)}
+
+    docs = ler_caminho(FX).documentos
+    a = analisar(Empresa("11222333000181", "LOJA", "real", "SP", 3550308), docs, Premissas(anos=[2033]),
+                 NotebookNaHigiene(), {"ean:7890000000017": ("200", "200003")})
+    al = _item(a, "V-NB01").aliquotas[2033]
+    assert al.substituta == "200035" and al.reducao_pct == 60
+
+
+def test_combustivel_monofasico_recusado_continua_sem_cbs_ibs():
+    docs = ler_caminho(FX).documentos
+    a = analisar(Empresa("11222333000181", "LOJA", "real", "SP", 3550308), docs, Premissas(anos=[2033]),
+                 RecusaForaDoArroz(), {"ean:7890000000017": ("620", "620006")})
+    venda = _item(a, "V-NB01")
+    assert venda.aliquotas[2033].erro and not venda.aliquotas[2033].substituta
+    assert venda.anos[2033].cbs == 0
+    assert any("620006" in t and "ficou zerado" in t and "monofásico" in t and "8471.30.12" in t for t in a.alertas)
+    assert not any(t.startswith("Itens com monofasia") for t in a.alertas)    # um alerta só para os recusados
 
 
 def test_compra_com_icms_st_nao_da_credito_de_icms():

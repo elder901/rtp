@@ -11,7 +11,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from app.calculadora.client import AliquotaEfetiva, CalculadoraIndisponivel, CalculadoraRTC, Chave, ErroCalculadora
@@ -299,6 +299,41 @@ def xml_incompativeis(calculadora: CalculadoraRTC, pares: set[tuple[str, str]]) 
         return {par for par, ruim in pool.map(testar, sorted(pares)) if ruim}
 
 
+def substituir_recusadas(aliquotas: dict[Chave, AliquotaEfetiva], calculadora: CalculadoraRTC,
+                         nominais: dict[int, dict[str, float]], empresa: Empresa,
+                         anexos: dict[str, tuple[str, str]]) -> None:
+    """Classificação ou NCM recusado pela calculadora (cClassTrib que o NCM não admite, NCM fora da tabela vigente):
+    em vez de CBS/IBS zerado, o item é calculado pelo anexo de redução em que o NCM se enquadra ou, sem anexo, com
+    tributação integral (000001); se nem isso a calculadora aceita (NCM inexistente), pelas alíquotas nominais, sem
+    redução e sem IS. O erro continua registrado para o alerta. Ficam de fora os monofásicos (CST 620, combustíveis):
+    na revenda o imposto já foi cobrado na refinaria e o ad rem não é calculado nesta versão."""
+    recusadas = [c for c, a in aliquotas.items() if a.erro and c.cst != "620"]
+    if not recusadas:
+        return
+    faltam = {c.ncm for c in recusadas} - set(anexos)
+    anexos = {**anexos, **anexos_por_ncm(calculadora, faltam)} if faltam else anexos
+    trocas: dict[Chave, Chave | None] = {}
+    for c in recusadas:
+        # Sem a descrição do item: nos NCMs em que o anexo vale só para um produto específico, fica a integral.
+        anexo = anexo_do_produto(c.ncm, "", anexos)
+        cst, cct = anexo if anexo and anexo[1] != c.cclasstrib else CLASSIFICACAO_PADRAO
+        trocas[c] = None if cct == c.cclasstrib else Chave(c.ncm, cst, cct, c.ano, c.is_cst, c.is_cclasstrib)
+    pedidas = {k for k in trocas.values() if k}
+    novas = calculadora.aliquotas(pedidas, nominais, empresa.uf, empresa.cod_municipio) if pedidas else {}
+    for c, k in trocas.items():
+        nova = novas.get(k) if k else None
+        if nova is not None and not nova.erro:
+            # cópia: o objeto da calculadora fica no cache dela e serve a outras chaves
+            aliquotas[c] = replace(nova, erro=aliquotas[c].erro, substituta=k.cclasstrib)
+            continue
+        n = nominais[c.ano]
+        aliquotas[c] = AliquotaEfetiva(Decimal(str(n["cbs"])), Decimal(str(n["ibsEstadual"])),
+                                       Decimal(str(n["ibsMunicipal"])), ZERO,
+                                       memoria="alíquotas nominais (tributação integral, sem IS): a calculadora "
+                                               "recusou o NCM", erro=aliquotas[c].erro,
+                                       substituta=CLASSIFICACAO_PADRAO[1])
+
+
 def _icms_total(i: Item) -> Decimal:
     return i.v_icms + i.v_fcp + i.v_icms_st + i.v_fcp_st
 
@@ -531,6 +566,7 @@ def analisar(empresa: Empresa, documentos: list[Documento], premissas: Premissas
         nominais[ano], origens[ano] = premissas.aliquotas_do_ano(ano, calculadora, CODIGO_UF.get(empresa.uf),
                                                                  empresa.cod_municipio)
     aliquotas = calculadora.aliquotas(chaves, nominais, empresa.uf, empresa.cod_municipio) if chaves else {}
+    substituir_recusadas(aliquotas, calculadora, nominais, empresa, anexos)
 
     # Indicadores oficiais de cada classificação (calculadora): se o adquirente se credita da CBS e do IBS e se a
     # venda mantém ou anula o crédito da operação anterior. Sem resposta, vale a regra geral (crédito amplo).
@@ -550,8 +586,11 @@ def analisar(empresa: Empresa, documentos: list[Documento], premissas: Premissas
     resultados = []
     for direcao, doc, item, contraparte, classif in pendentes:
         r = ResultadoItem(direcao, doc, item, contraparte, classif, atual=ValoresCenario(ZERO))
-        if direcao == "saida" and indicador(classif.cclasstrib).get("creditoOperacaoAntecedente") == "Anulação":
-            anula_credito[classif.cclasstrib] += item.valor_liquido
+        # a classificação com que o item foi calculado (a substituta, quando a calculadora recusou a informada)
+        em_uso = (aliquotas[Chave(item.ncm, classif.cst, classif.cclasstrib, premissas.anos[-1],
+                                  *tratamento_is[id(item)])].substituta or classif.cclasstrib)
+        if direcao == "saida" and indicador(em_uso).get("creditoOperacaoAntecedente") == "Anulação":
+            anula_credito[em_uso] += item.valor_liquido
         fornecedor_regular = contraparte.regime == "normal"
         escriturado = (creditos_escriturados or {}).get((doc.chave, item.n_item)) if direcao == "entrada" else None
         icms_hoje = escriturado[0] if escriturado and escriturado[0] is not None else _icms_creditavel(item, contraparte)
@@ -596,11 +635,11 @@ def analisar(empresa: Empresa, documentos: list[Documento], premissas: Premissas
             if direcao == "entrada" and empresa.regime != "simples":
                 # Crédito amplo de CBS/IBS + ICMS residual da transição, menos o que a classificação oficial não deixa
                 # o adquirente creditar.
-                info = indicador(classif.cclasstrib)
+                info = indicador(em_uso)
                 cbs_cred = cbs if info.get("indicaApropriacaoCreditoAdquirenteCbs", True) or not cbs else ZERO
                 ibs_cred = ibs if info.get("indicaApropriacaoCreditoAdquirenteIbs", True) or not ibs else ZERO
                 if ano == premissas.anos[-1] and (cbs - cbs_cred) + (ibs - ibs_cred):
-                    sem_credito[classif.cclasstrib] += (cbs - cbs_cred) + (ibs - ibs_cred)
+                    sem_credito[em_uso] += (cbs - cbs_cred) + (ibs - ibs_cred)
                 cred = cbs_cred + ibs_cred + (icms_hoje * t.fator_icms_iss
                                               * escala_preco(item, ano)).quantize(Decimal("0.01"))
             r.anos[ano] = ValoresCenario(tributos, cred, cbs, ibs, valor_is)
@@ -639,6 +678,90 @@ def _alertas_is(resultados: list[ResultadoItem], p: Premissas, alertas: list[str
     alertas.extend(sorted(avisos))
 
 
+ALERTAS_RECUSADOS_MAX = 8   # NCMs/combinações citados um a um; o resto vai num resumo
+
+
+def _ncm_br(ncm: str) -> str:
+    return f"{ncm[:4]}.{ncm[4:6]}.{ncm[6:]}" if len(ncm) == 8 else ncm
+
+
+def _alertas_recusados(resultados: list[ResultadoItem], alertas: list[str]):
+    """Itens que a calculadora recusou, pelo tratamento que receberam no lugar (substituir_recusadas)."""
+    grupos: dict[tuple[str, str, str, str], dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    for r in resultados:
+        a = next((a for a in r.aliquotas.values() if a.erro), None)
+        if a is None:
+            continue
+        g = grupos[(r.item.ncm, r.classificacao.cclasstrib, re.sub(r" para a data \d{4}-\d{2}-\d{2}", "", a.erro),
+                    a.substituta)]
+        g["itens"] += 1
+        g[r.direcao] += r.item.valor_liquido
+        g["do_fornecedor"] += r.classificacao.origem == "fornecedor"
+    if not grupos:
+        return
+
+    def valor(g) -> Decimal:
+        return g["saida"] + g["entrada"]
+
+    def movimento(g) -> str:
+        partes = [f"R$ {_numero_br(g[d])} em {nome}" for d, nome in (("saida", "vendas"), ("entrada", "compras"))
+                  if g[d]]
+        return " e ".join(partes) or "R$ 0,00"
+
+    extintos: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    sem_troca, trocados = [], []
+    for k, g in grupos.items():
+        ncm, _, erro, substituta = k
+        if substituta and "NCM de código" in erro and "não encontrada" in erro:
+            for campo, v in g.items():
+                extintos[ncm][campo] += v
+        elif substituta:
+            trocados.append(k)
+        else:
+            sem_troca.append(k)
+
+    ordem = sorted(extintos, key=lambda n: -valor(extintos[n]))
+    for ncm in ordem[:ALERTAS_RECUSADOS_MAX]:
+        g = extintos[ncm]
+        alertas.append(f"NCM {ncm} não existe na tabela NCM vigente (código extinto ou desdobrado): {int(g['itens'])} "
+                       f"item(ns), {movimento(g)}, calculados com tributação integral pelas alíquotas nominais (sem "
+                       f"redução e sem IS). Corrija o NCM no cadastro do produto.")
+    if len(ordem) > ALERTAS_RECUSADOS_MAX:
+        resto = ordem[ALERTAS_RECUSADOS_MAX:]
+        alertas.append(f"Mais {len(resto)} NCM(s) fora da tabela vigente, também com tributação integral "
+                       f"({int(sum(extintos[n]['itens'] for n in resto))} item(ns); ex.: "
+                       f"{', '.join(_ncm_br(n) for n in resto[:10])}). Corrija o NCM no cadastro.")
+
+    if trocados:
+        trocados.sort(key=lambda k: -valor(grupos[k]))
+        total = defaultdict(Decimal)
+        for k in trocados:
+            for campo, v in grupos[k].items():
+                total[campo] += v
+        exemplos = "; ".join(f"NCM {_ncm_br(ncm)} com {cct} → {subst} ({movimento(grupos[(ncm, cct, e, subst)])})"
+                             for ncm, cct, e, subst in trocados[:ALERTAS_RECUSADOS_MAX])
+        causa = (" Na maior parte, é a classificação que o fornecedor declara para o EAN com o NCM dele, e a loja usa "
+                 "outro NCM para o mesmo produto: confira o NCM na Revisão de cadastro."
+                 if total["do_fornecedor"] * 2 > total["itens"] else "")
+        alertas.append(f"A calculadora oficial recusou a classificação de {int(total['itens'])} item(ns) "
+                       f"({movimento(total)}; ex.: {trocados[0][2][:160]}). Em vez de zerar a CBS/IBS, foram calculados "
+                       f"pelo anexo de redução em que o NCM se enquadra ou, sem anexo, com tributação integral (000001). "
+                       f"Maiores: {exemplos}.{causa} Ou ajuste a classificação na aba Classificação.")
+
+    if sem_troca:
+        sem_troca.sort(key=lambda k: -valor(grupos[k]))
+        total = defaultdict(Decimal)
+        for k in sem_troca:
+            for campo, v in grupos[k].items():
+                total[campo] += v
+        alertas.append(f"Combustível monofásico recusado pela calculadora oficial em {int(total['itens'])} item(ns) "
+                       f"({movimento(total)}; cClassTrib {', '.join(sorted({k[1] for k in sem_troca}))}, NCM "
+                       f"{', '.join(_ncm_br(n) for n in dict.fromkeys(k[0] for k in sem_troca))}; "
+                       f"{sem_troca[0][2][:160]}): CBS/IBS desses itens ficou zerado. No monofásico o imposto é cobrado "
+                       f"uma vez só, por litro ou kg, no produtor ou importador: na revenda não há débito, e nas "
+                       f"compras o crédito dele não está estimado nesta versão.")
+
+
 def _alertas_gerais(resultados: list[ResultadoItem], empresa: Empresa, alertas: list[str], ignorados: int):
     padrao = {(r.item.codigo, r.item.ncm) for r in resultados if r.classificacao.origem == "padrao"}
     if padrao:
@@ -653,19 +776,9 @@ def _alertas_gerais(resultados: list[ResultadoItem], empresa: Empresa, alertas: 
                        f"redução da LC 214 (" + ", ".join(f"{cct}: {len(v)}" for cct, v in sorted(por_anexo.items()))
                        + "), conferido na calculadora oficial. Alguns itens dos anexos também exigem a descrição do "
                        "produto: confira na aba Classificação.")
-    erros: dict[tuple[str, str, str], set[int]] = defaultdict(set)
-    for r in resultados:
-        for a in r.aliquotas.values():
-            if a.erro:
-                erros[(r.item.ncm, r.classificacao.cclasstrib, re.sub(r" para a data \d{4}-\d{2}-\d{2}", "", a.erro))].add(id(r))
-    for (ncm, cct, erro), itens in sorted(erros.items()):
-        if "NCM de código" in erro and "não encontrada" in erro:
-            alertas.append(f"NCM {ncm} não existe na tabela NCM vigente (código extinto ou desdobrado): {len(itens)} "
-                           f"item(ns) ficaram sem CBS/IBS. Corrija o NCM no cadastro do produto.")
-        else:
-            alertas.append(f"Calculadora recusou NCM {ncm} / cClassTrib {cct} em {len(itens)} item(ns): {erro} — "
-                           f"CBS/IBS desses itens ficou zerado.")
-    mono = {r.item.ncm for r in resultados if r.classificacao.cclasstrib.startswith("62")}
+    _alertas_recusados(resultados, alertas)
+    mono = {r.item.ncm for r in resultados if r.classificacao.cclasstrib.startswith("62")
+            and not any(a.erro for a in r.aliquotas.values())}      # os recusados já têm alerta próprio
     if mono:
         alertas.append(f"Itens com monofasia (combustíveis, NCM {', '.join(sorted(mono))}): cálculo ad rem não "
                        f"suportado nesta versão.")

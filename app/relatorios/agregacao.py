@@ -149,6 +149,7 @@ def classificacao(a: Analise) -> list[dict]:
             "reducao_pct": aliq.reducao_pct if aliq else None,
             f"aliquota_efetiva_{ultimo}_pct": aliq.total if aliq else None,
             "erro_calculadora": aliq.erro if aliq else "",
+            "calculado_como": aliq.substituta if aliq else "",   # cClassTrib usado no lugar do recusado
         }
     return sorted(vistos.values(), key=lambda l: (l["origem"] != "padrao", l["direcao"], l["chave"]))
 
