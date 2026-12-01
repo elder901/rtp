@@ -89,9 +89,10 @@ if (-not $Origem) {
     Expand-Archive $zip $temporaria
     $Origem = (Get-ChildItem $temporaria -Directory | Select-Object -First 1).FullName
 }
-# Sem /MIR de propósito: dados, .env e o Python/Java instalados ficam intocados.
-robocopy $Origem $Pasta /E /XD .git .venv dados ferramentas relatorios calculadora-rtc __pycache__ /XF .env `
-    /NFL /NDL /NJH /NJS /NP | Out-Null
+# Sem /MIR de propósito: dados, .env e o Python/Java instalados ficam intocados. As pastas excluídas vão com o caminho
+# completo: um nome solto no /XD vale para qualquer nível (e "relatorios" pegaria app\relatorios, que é código).
+$excluir = '.git', '.venv', 'dados', 'ferramentas', 'relatorios', 'calculadora-rtc' | ForEach-Object { Join-Path $Origem $_ }
+robocopy $Origem $Pasta /E /XD @excluir __pycache__ /XF (Join-Path $Origem '.env') /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "Falha ao copiar o código (robocopy, código $LASTEXITCODE)." }
 
 Etapa "Python $VERSAO_PYTHON e dependências (uv, conferido pela soma SHA-256)"
