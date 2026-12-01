@@ -21,10 +21,11 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # a barra de progresso deixa os downloads muito lentos no PowerShell 5.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$CODIGO = 'https://github.com/elder901/rtp/archive/refs/heads/master.zip'
-$UV = 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip'
-$JAVA = 'https://api.adoptium.net/v3/assets/latest/25/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse'
-$PYTHON = '3.14'
+# Atenção: no PowerShell $UV e $uv são a MESMA variável; por isso as constantes têm nomes que não se repetem abaixo.
+$URL_CODIGO = 'https://github.com/elder901/rtp/archive/refs/heads/master.zip'
+$URL_UV = 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip'
+$URL_JAVA = 'https://api.adoptium.net/v3/assets/latest/25/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse'
+$VERSAO_PYTHON = '3.14'
 $TAREFA = 'RTP - servidor'
 
 function Etapa([string]$texto) { Write-Host "`n== $texto" -ForegroundColor Cyan }
@@ -83,7 +84,7 @@ New-Item -ItemType Directory -Force (Join-Path $Pasta 'dados\logs'), (Join-Path 
 if (-not $Origem) {
     $zip = Join-Path $env:TEMP 'rtp-codigo.zip'
     $temporaria = Join-Path $env:TEMP 'rtp-codigo'
-    Invoke-WebRequest $CODIGO -OutFile $zip -UseBasicParsing
+    Invoke-WebRequest $URL_CODIGO -OutFile $zip -UseBasicParsing
     if (Test-Path $temporaria) { Remove-Item $temporaria -Recurse -Force }
     Expand-Archive $zip $temporaria
     $Origem = (Get-ChildItem $temporaria -Directory | Select-Object -First 1).FullName
@@ -93,17 +94,18 @@ robocopy $Origem $Pasta /E /XD .git .venv dados ferramentas relatorios calculado
     /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "Falha ao copiar o código (robocopy, código $LASTEXITCODE)." }
 
-Etapa "Python $PYTHON e dependências (uv, conferido pela soma SHA-256)"
+Etapa "Python $VERSAO_PYTHON e dependências (uv, conferido pela soma SHA-256)"
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $Pasta 'ferramentas\python'
 $env:UV_CACHE_DIR = Join-Path $Pasta 'ferramentas\cache'
+$env:UV_PYTHON_PREFERENCE = 'only-managed'   # o Python fica dentro de C:\RTP, longe de perfis de usuário
 $uv = Join-Path $Pasta 'ferramentas\uv\uv.exe'
 if (-not (Test-Path $uv)) {
     $zip = Join-Path $env:TEMP 'uv.zip'
-    Baixar-Conferido $UV ((Texto-Da-Web "$UV.sha256") -split '\s+')[0] $zip
+    Baixar-Conferido $URL_UV ((Texto-Da-Web "$URL_UV.sha256") -split '\s+')[0] $zip
     Expand-Archive $zip (Join-Path $Pasta 'ferramentas\uv') -Force
     Remove-Item $zip
 }
-& $uv venv -q --allow-existing --python $PYTHON (Join-Path $Pasta '.venv')
+& $uv venv -q --allow-existing --python $VERSAO_PYTHON (Join-Path $Pasta '.venv')
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar o ambiente Python.' }
 & $uv pip install -q --python $python -r (Join-Path $Pasta 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar as dependências do Python.' }
@@ -111,7 +113,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar as dependências do Python.'
 Etapa 'Java 25 portátil para a calculadora (Eclipse Temurin, conferido pela soma SHA-256)'
 $jre = Join-Path $Pasta 'dados\calculadora\jre'
 if (-not (Get-ChildItem (Join-Path $jre 'jdk-25*\bin\java.exe') -ErrorAction SilentlyContinue)) {
-    $pacote = @(Invoke-RestMethod $JAVA)[0].binary.package
+    $pacote = @(Invoke-RestMethod $URL_JAVA)[0].binary.package
     $zip = Join-Path $env:TEMP $pacote.name
     Baixar-Conferido $pacote.link $pacote.checksum $zip
     Expand-Archive $zip $jre -Force
