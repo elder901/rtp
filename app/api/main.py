@@ -161,7 +161,7 @@ def _exigir(request: Request, *papeis: str) -> auth.Logado:
 
 
 _docs = settings.documentacao_api
-app = FastAPI(title="RTP — Planejamento da Reforma Tributária", lifespan=ciclo_de_vida,
+app = FastAPI(title="Bix Inteligência Tributária", lifespan=ciclo_de_vida,
               dependencies=[Depends(autenticar)], docs_url="/docs" if _docs else None,
               redoc_url="/redoc" if _docs else None, openapi_url="/openapi.json" if _docs else None)
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
