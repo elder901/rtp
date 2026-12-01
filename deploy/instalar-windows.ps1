@@ -189,10 +189,10 @@ Write-Host "`nPronto nesta máquina: http://127.0.0.1:8000 (só daqui)." -Foregr
 Write-Host @"
 
 Falta o túnel da Cloudflare, feito por quem tem a conta (uma vez só):
-  1. Cloudflare > Zero Trust > Networks > Tunnels > Create a tunnel > Cloudflared.
-  2. Escolha Windows e rode AQUI, como administrador, o comando que a Cloudflare mostra
-     (cloudflared.exe service install ...). Ele traz o token do túnel: não compartilhe.
-  3. Public Hostname: $hostPublico  ->  tipo HTTP, URL 127.0.0.1:8000
+  1. Cloudflare > Networking > Tunnels > Create a tunnel (https://dash.cloudflare.com/?to=/:account/tunnels).
+  2. Escolha Windows, instale o cloudflared que ela oferece e rode AQUI, num terminal de administrador novo, o
+     comando que ela mostra (cloudflared.exe service install ...). Ele traz o token do túnel: não compartilhe.
+  3. Routes > Add route > Published application: $hostPublico  ->  Service URL http://127.0.0.1:8000
 Depois disso: $Endereco
 
 Logs: $(Join-Path $Pasta 'dados\logs\servidor.log')

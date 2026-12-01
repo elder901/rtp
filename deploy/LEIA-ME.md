@@ -73,9 +73,10 @@ atendem só em `127.0.0.1:8000` e o túnel da Cloudflare (conexão de saída) le
    `dados\chave.key` para `C:\RTP\dados\chave.key`. A chave tem de ser a mesma: sem ela o sistema cria outra e o
    certificado A1 guardado no banco fica ilegível. Rode o mesmo comando de novo: ele baixa a calculadora oficial,
    cria a tarefa "RTP - servidor" (liga com a máquina, sem login, como SYSTEM; volta sozinha se cair) e confere.
-3. Quem tem a conta da Cloudflare: *Zero Trust › Networks › Tunnels › Create a tunnel › Cloudflared*, Windows, e roda
-   na VM o comando `cloudflared.exe service install ...` que aparece (traz o token do túnel). Em *Public Hostname*: o
-   nome escolhido, tipo **HTTP**, URL **127.0.0.1:8000**.
+3. Quem tem a conta da Cloudflare, de preferência no navegador da própria VM (assim o token não viaja):
+   *Networking › Tunnels › Create a tunnel*, Windows; instala o `cloudflared` oferecido e roda, num terminal de
+   administrador aberto depois disso, o comando `cloudflared.exe service install ...` que aparece (traz o token do
+   túnel). Em *Routes › Add route › Published application*: o nome escolhido, *Service URL* **http://127.0.0.1:8000**.
 
 O IP de cada usuário chega pelo túnel (o uvicorn só aceita esse aviso vindo de 127.0.0.1), então o limite de
 tentativas de login continua por pessoa e o primeiro acesso continua fechado para quem vem do domínio. Limites da
