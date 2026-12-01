@@ -57,6 +57,34 @@ calculadora quando a Receita publica versão nova, só depois de conferir com a 
 
 Logs: `journalctl -u rtp -f` e `journalctl -u rtp-calculadora -f`.
 
+## 3b. Ou: máquina Windows ligada 24 h, com o túnel da Cloudflare
+
+Para uma VM Windows (8 GB de RAM ou mais) em vez do Ubuntu. Não abre porta nenhuma nem precisa de IP fixo: as telas
+atendem só em `127.0.0.1:8000` e o túnel da Cloudflare (conexão de saída) leva o domínio até elas, com HTTPS.
+
+1. No PowerShell **como administrador**, na VM:
+   ```powershell
+   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+   Invoke-WebRequest https://raw.githubusercontent.com/elder901/rtp/master/deploy/instalar-windows.ps1 -OutFile $env:TEMP\instalar-rtp.ps1 -UseBasicParsing
+   powershell -ExecutionPolicy Bypass -File $env:TEMP\instalar-rtp.ps1 -Endereco https://rtp.suaempresa.com.br
+   ```
+   Ele instala o código em `C:\RTP`, o Python (uv) e o Java 25 portáteis, conferidos pela soma SHA-256, e para pedindo
+   dois arquivos.
+2. Copie do PC do escritório (pendrive ou pasta da rede; nunca por e-mail ou chat) o `.env` para `C:\RTP\.env` e o
+   `dados\chave.key` para `C:\RTP\dados\chave.key`. A chave tem de ser a mesma: sem ela o sistema cria outra e o
+   certificado A1 guardado no banco fica ilegível. Rode o mesmo comando de novo: ele baixa a calculadora oficial,
+   cria a tarefa "RTP - servidor" (liga com a máquina, sem login, como SYSTEM; volta sozinha se cair) e confere.
+3. Quem tem a conta da Cloudflare: *Zero Trust › Networks › Tunnels › Create a tunnel › Cloudflared*, Windows, e roda
+   na VM o comando `cloudflared.exe service install ...` que aparece (traz o token do túnel). Em *Public Hostname*: o
+   nome escolhido, tipo **HTTP**, URL **127.0.0.1:8000**.
+
+O IP de cada usuário chega pelo túnel (o uvicorn só aceita esse aviso vindo de 127.0.0.1), então o limite de
+tentativas de login continua por pessoa e o primeiro acesso continua fechado para quem vem do domínio. Limites da
+Cloudflare: resposta que demore mais de 100 s é cortada (só acontece com análise pesada logo após religar, antes do
+aquecimento) e envio de arquivo acima de 100 MB por vez é recusado; pela rede do escritório, no PC coletor, não.
+
+**Atualizar**: rode o mesmo comando. Log: `C:\RTP\dados\logs\servidor.log`.
+
 ## 4. Primeiro acesso
 
 O administrador é criado no PC coletor (o banco é o mesmo): `.venv\Scripts\python -m app.cli usuarios criar

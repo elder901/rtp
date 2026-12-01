@@ -1,0 +1,197 @@
+﻿<#
+Instala ou atualiza o RTP numa máquina Windows que fica ligada 24 h (VM), publicada na internet pelo túnel da
+Cloudflare: telas (Python) + calculadora oficial (Java 25). O banco é o do Supabase, o mesmo do PC do escritório.
+
+No PowerShell aberto como administrador:
+    powershell -ExecutionPolicy Bypass -File instalar-windows.ps1 -Endereco https://rtp.suaempresa.com.br
+
+Na primeira vez ele prepara tudo e para pedindo dois arquivos do PC do escritório (.env e dados\chave.key); rode de
+novo depois de copiá-los. Para atualizar o sistema, rode outra vez: ele baixa o código novo e a calculadora nova
+(esta só quando a Receita publica versão nova e depois de conferir com a calculadora pública).
+
+Não abre porta nenhuma: as telas atendem só em 127.0.0.1:8000, e quem leva a internet até elas é o túnel da Cloudflare,
+instalado por quem tem a conta (o comando traz o token do túnel).
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Endereco,   # endereço público, ex.: https://rtp.suaempresa.com.br
+    [string]$Pasta = 'C:\RTP',
+    [string]$Origem = ''                               # pasta com o código já copiado; vazio = baixa do GitHub
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'   # a barra de progresso deixa os downloads muito lentos no PowerShell 5.1
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$CODIGO = 'https://github.com/elder901/rtp/archive/refs/heads/master.zip'
+$UV = 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip'
+$JAVA = 'https://api.adoptium.net/v3/assets/latest/25/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse'
+$PYTHON = '3.14'
+$TAREFA = 'RTP - servidor'
+
+function Etapa([string]$texto) { Write-Host "`n== $texto" -ForegroundColor Cyan }
+
+function Baixar-Conferido([string]$url, [string]$soma, [string]$arquivo) {
+    Invoke-WebRequest $url -OutFile $arquivo -UseBasicParsing
+    $obtida = (Get-FileHash $arquivo -Algorithm SHA256).Hash
+    if ($obtida -ne $soma.Trim().ToUpper()) {
+        Remove-Item $arquivo -Force
+        throw "Soma SHA-256 não confere para $url (esperada $soma, obtida $obtida)."
+    }
+}
+
+function Texto-Da-Web([string]$url) {
+    $conteudo = (Invoke-WebRequest $url -UseBasicParsing).Content
+    if ($conteudo -is [byte[]]) { $conteudo = [Text.Encoding]::ASCII.GetString($conteudo) }
+    return $conteudo
+}
+
+function Definir-Variavel([string]$arquivo, [string]$nome, [string]$valor) {
+    # Troca (ou acrescenta) NOME=valor no .env, sem mexer nas outras linhas; grava em UTF-8 sem BOM.
+    $linhas = [Collections.Generic.List[string]]::new()
+    if (Test-Path $arquivo) { $linhas.AddRange([IO.File]::ReadAllLines($arquivo, [Text.Encoding]::UTF8)) }
+    $achou = $false
+    for ($i = 0; $i -lt $linhas.Count; $i++) {
+        if ($linhas[$i] -match "^\s*$([regex]::Escape($nome))\s*=") { $linhas[$i] = "$nome=$valor"; $achou = $true }
+    }
+    if (-not $achou) { $linhas.Add("$nome=$valor") }
+    [IO.File]::WriteAllLines($arquivo, $linhas, (New-Object Text.UTF8Encoding $false))
+}
+
+function Valor-Da-Variavel([string]$arquivo, [string]$nome) {
+    if (-not (Test-Path $arquivo)) { return '' }
+    foreach ($linha in [IO.File]::ReadAllLines($arquivo, [Text.Encoding]::UTF8)) {
+        if ($linha -match "^\s*$([regex]::Escape($nome))\s*=(.*)$") { return $Matches[1].Trim() }
+    }
+    return ''
+}
+
+function Restringir([string]$arquivo) {
+    # Só administradores e o sistema (que roda a tarefa) leem os segredos.
+    icacls $arquivo /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
+}
+
+$identidade = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $identidade.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Abra o PowerShell como administrador (botão direito > Executar como administrador) e rode de novo.'
+}
+$Endereco = $Endereco.Trim().TrimEnd('/')
+if ($Endereco -notmatch '^https://[a-z0-9.-]+$') { throw 'O endereço deve ser como https://rtp.suaempresa.com.br' }
+$python = Join-Path $Pasta '.venv\Scripts\python.exe'
+$env:PYTHONUTF8 = '1'
+
+Etapa "Código em $Pasta"
+New-Item -ItemType Directory -Force (Join-Path $Pasta 'dados\logs'), (Join-Path $Pasta 'ferramentas') | Out-Null
+if (-not $Origem) {
+    $zip = Join-Path $env:TEMP 'rtp-codigo.zip'
+    $temporaria = Join-Path $env:TEMP 'rtp-codigo'
+    Invoke-WebRequest $CODIGO -OutFile $zip -UseBasicParsing
+    if (Test-Path $temporaria) { Remove-Item $temporaria -Recurse -Force }
+    Expand-Archive $zip $temporaria
+    $Origem = (Get-ChildItem $temporaria -Directory | Select-Object -First 1).FullName
+}
+# Sem /MIR de propósito: dados, .env e o Python/Java instalados ficam intocados.
+robocopy $Origem $Pasta /E /XD .git .venv dados ferramentas relatorios calculadora-rtc __pycache__ /XF .env `
+    /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "Falha ao copiar o código (robocopy, código $LASTEXITCODE)." }
+
+Etapa "Python $PYTHON e dependências (uv, conferido pela soma SHA-256)"
+$env:UV_PYTHON_INSTALL_DIR = Join-Path $Pasta 'ferramentas\python'
+$env:UV_CACHE_DIR = Join-Path $Pasta 'ferramentas\cache'
+$uv = Join-Path $Pasta 'ferramentas\uv\uv.exe'
+if (-not (Test-Path $uv)) {
+    $zip = Join-Path $env:TEMP 'uv.zip'
+    Baixar-Conferido $UV ((Texto-Da-Web "$UV.sha256") -split '\s+')[0] $zip
+    Expand-Archive $zip (Join-Path $Pasta 'ferramentas\uv') -Force
+    Remove-Item $zip
+}
+& $uv venv -q --allow-existing --python $PYTHON (Join-Path $Pasta '.venv')
+if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar o ambiente Python.' }
+& $uv pip install -q --python $python -r (Join-Path $Pasta 'requirements.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar as dependências do Python.' }
+
+Etapa 'Java 25 portátil para a calculadora (Eclipse Temurin, conferido pela soma SHA-256)'
+$jre = Join-Path $Pasta 'dados\calculadora\jre'
+if (-not (Get-ChildItem (Join-Path $jre 'jdk-25*\bin\java.exe') -ErrorAction SilentlyContinue)) {
+    $pacote = @(Invoke-RestMethod $JAVA)[0].binary.package
+    $zip = Join-Path $env:TEMP $pacote.name
+    Baixar-Conferido $pacote.link $pacote.checksum $zip
+    Expand-Archive $zip $jre -Force
+    Remove-Item $zip
+}
+
+Etapa 'Configuração (.env) e chave do certificado A1'
+$arquivoEnv = Join-Path $Pasta '.env'
+$arquivoChave = Join-Path $Pasta 'dados\chave.key'
+$faltam = @()
+if ((Valor-Da-Variavel $arquivoEnv 'RTP_DATABASE_URL') -notmatch '^postgresql://') {
+    $faltam += "o arquivo .env do PC do escritório (é ele que tem o endereço do banco no Supabase), em $arquivoEnv"
+}
+# Sem a MESMA chave do PC, o sistema criaria uma nova e o certificado A1 guardado no banco ficaria ilegível. No Windows
+# ela vem do arquivo (RTP_CHAVE_CRIPTO só vale como variável de ambiente do sistema, não dentro do .env).
+if (-not $env:RTP_CHAVE_CRIPTO -and -not (Test-Path $arquivoChave)) {
+    $faltam += "o arquivo dados\chave.key do PC do escritório, em $arquivoChave"
+}
+if ($faltam.Count -gt 0) {
+    Write-Host "`nFalta copiar do PC do escritório (pendrive ou pasta da rede; nunca por e-mail ou chat):" -ForegroundColor Yellow
+    $faltam | ForEach-Object { Write-Host "  - $_" -ForegroundColor Yellow }
+    Write-Host 'Depois rode este script de novo, com o mesmo comando.' -ForegroundColor Yellow
+    exit 1
+}
+Definir-Variavel $arquivoEnv 'RTP_URL_PUBLICA' $Endereco
+Definir-Variavel $arquivoEnv 'RTP_CALCULADORA_URL' 'http://localhost:8080/api'
+Definir-Variavel $arquivoEnv 'RTP_DATABASE_URL_DESTINO' ''
+Restringir $arquivoEnv
+if (Test-Path $arquivoChave) { Restringir $arquivoChave }
+
+Etapa 'Calculadora oficial (baixa o pacote da Receita só quando há versão nova e confere com a calculadora pública)'
+if (Get-ScheduledTask -TaskName $TAREFA -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $TAREFA }
+Push-Location $Pasta
+try {
+    & $python -m app.cli calculadora atualizar
+    $atualizou = $LASTEXITCODE
+    # a atualização deixa a calculadora no ar; quem a mantém daqui em diante é o servidor, que a inicia ao subir
+    & $python -m app.cli calculadora parar
+} finally { Pop-Location }
+if (-not (Test-Path (Join-Path $Pasta 'dados\calculadora\atual.json'))) {
+    throw 'A calculadora oficial não foi instalada (veja as mensagens acima). Sem ela não há cálculo; rode de novo.'
+}
+if ($atualizou -ne 0) { Write-Host 'Aviso: a atualização da calculadora falhou; segue a versão já instalada.' -ForegroundColor Yellow }
+
+Etapa "Tarefa ""$TAREFA"" (liga junto com a máquina, sem precisar de login, e volta sozinha se cair)"
+$acao = New-ScheduledTaskAction -Execute (Join-Path $Pasta '.venv\Scripts\pythonw.exe') `
+    -Argument "`"$(Join-Path $Pasta 'scripts\servidor.py')`" --host 127.0.0.1" -WorkingDirectory $Pasta
+# Ao ligar, e a cada 5 minutos: se o servidor caiu, a repetição o sobe de novo (IgnoreNew evita duas cópias).
+$gatilhos = @((New-ScheduledTaskTrigger -AtStartup),
+              (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)))
+$config = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+    -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable
+$quem = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+Register-ScheduledTask -TaskName $TAREFA -Action $acao -Trigger $gatilhos -Settings $config -Principal $quem -Force |
+    Out-Null
+Start-ScheduledTask -TaskName $TAREFA
+
+Etapa 'Conferindo (a primeira subida inicia a calculadora e pode levar alguns minutos)'
+$respondeu = $false
+for ($i = 0; $i -lt 60 -and -not $respondeu; $i++) {
+    Start-Sleep -Seconds 5
+    try { $respondeu = (Invoke-WebRequest 'http://127.0.0.1:8000/login' -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200 }
+    catch { }
+}
+if (-not $respondeu) {
+    throw "O sistema não respondeu em 127.0.0.1:8000. Veja $(Join-Path $Pasta 'dados\logs\servidor.log')."
+}
+
+$hostPublico = $Endereco -replace '^https://', ''
+Write-Host "`nPronto nesta máquina: http://127.0.0.1:8000 (só daqui)." -ForegroundColor Green
+Write-Host @"
+
+Falta o túnel da Cloudflare, feito por quem tem a conta (uma vez só):
+  1. Cloudflare > Zero Trust > Networks > Tunnels > Create a tunnel > Cloudflared.
+  2. Escolha Windows e rode AQUI, como administrador, o comando que a Cloudflare mostra
+     (cloudflared.exe service install ...). Ele traz o token do túnel: não compartilhe.
+  3. Public Hostname: $hostPublico  ->  tipo HTTP, URL 127.0.0.1:8000
+Depois disso: $Endereco
+
+Logs: $(Join-Path $Pasta 'dados\logs\servidor.log')
+Atualizar o sistema: rode este script de novo, com o mesmo comando.
+"@
