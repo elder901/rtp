@@ -62,11 +62,10 @@ Logs: `journalctl -u rtp -f` e `journalctl -u rtp-calculadora -f`.
 Para uma VM Windows (8 GB de RAM ou mais) em vez do Ubuntu. Não abre porta nenhuma nem precisa de IP fixo: as telas
 atendem só em `127.0.0.1:8000` e o túnel da Cloudflare (conexão de saída) leva o domínio até elas, com HTTPS.
 
-1. No PowerShell **como administrador**, na VM:
-   ```powershell
-   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
-   Invoke-WebRequest https://raw.githubusercontent.com/elder901/rtp/master/deploy/instalar-windows.ps1 -OutFile $env:TEMP\instalar-rtp.ps1 -UseBasicParsing
-   powershell -ExecutionPolicy Bypass -File $env:TEMP\instalar-rtp.ps1 -Endereco https://rtp.suaempresa.com.br
+1. Na VM, abra um terminal **como administrador** (Windows 11: botão direito no Iniciar › *Terminal
+   (Administrador)*; serve também o Prompt de Comando como administrador) e cole esta linha única:
+   ```
+   powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol='Tls12'; Invoke-WebRequest https://raw.githubusercontent.com/elder901/rtp/master/deploy/instalar-windows.ps1 -OutFile C:\Windows\Temp\instalar-rtp.ps1 -UseBasicParsing; & C:\Windows\Temp\instalar-rtp.ps1 -Endereco https://rtp.suaempresa.com.br"
    ```
    Ele instala o código em `C:\RTP`, o Python (uv) e o Java 25 portáteis, conferidos pela soma SHA-256, e para pedindo
    dois arquivos.
