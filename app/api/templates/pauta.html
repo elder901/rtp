@@ -11,6 +11,7 @@
 {% set nomes_regime = {'normal': 'Regime normal', 'simples': 'Simples Nacional', 'mei': 'MEI', 'nao_contribuinte': 'Não contribuinte'} %}
 {% set t = transicao[ano] %}
 {% set eq = f.variacao_preco_nota_equilibrio_pct %}
+{% set is_ano = f.imposto_seletivo_precos_hoje * fator_ano %}
 {% set consulta = 'inicio=' ~ inicio ~ '&fim=' ~ fim %}
 {% block conteudo %}
 <div class="card">
@@ -35,6 +36,8 @@
     <div class="indicador"><div class="rotulo">Meta de preço de nota em {{ ano }}</div><div class="valor">{{ var(eq, inverso=true) }}</div></div>
     <div class="indicador"><div class="rotulo">Em jogo por ano se ele mantiver os preços</div><div class="valor">
       {% set d = f.variacao_custo * fator_ano %}<span class="{{ 'sobe' if d > 0 else 'desce' if d < 0 }}">{{ '+' if d > 0 }}{{ d|brl }}</span></div></div>
+    {% if is_ano %}<div class="indicador"><div class="rotulo">À parte: Imposto Seletivo por ano ({{ 'estimativa, alíquota simulada' if a.imposto_seletivo_simulado else 'estimativa' }})</div>
+      <div class="valor"><span class="sobe">+{{ is_ano|brl }}</span></div></div>{% endif %}
   </div>
   <p style="margin-bottom:0">
   {% if eq is not none and eq < 0 %}
@@ -45,6 +48,11 @@
     Mesmo com os preços de hoje o nosso custo com ele cai em {{ ano }}: há folga de até <b>{{ eq|pct }}</b> no preço de nota
     antes de o custo superar o de hoje. Não aceitar reajuste por conta da reforma.
   {% else %}Custo praticamente neutro em {{ ano }}.{% endif %}</p>
+  {% if is_ano %}<p style="margin-bottom:0">Fora da meta e do "em jogo": o <b>Imposto Seletivo</b>, mais R$ {{ is_ano|brl }} por ano
+    {%- if a.imposto_seletivo_simulado %} pela alíquota simulada da calculadora (a lei ainda não fixou as alíquotas){% endif %}
+    {%- if is_revendedor %}; nos produtos que ele revende sem fabricar, supõe {{ a.premissas.repasse_is_revendedor_pct|round|int }}% do imposto embutido no preço (limite máximo){% endif %}.
+    É imposto novo sobre o produto, não tributo que sai do preço dele: pesa igual para todo varejista e tende a ir para o
+    preço de venda, não para esta negociação.</p>{% endif %}
 </div>
 
 <div class="card">
@@ -58,12 +66,16 @@
     <tr><td class="txt">ICMS-ST</td><td>{{ f.parte(f.icms_st)|pct }}</td><td class="txt">{{ fica(t.fator_icms_iss) }}</td></tr>
     <tr class="destaque"><td class="txt"><b>Sai do preço em {{ ano }}</b></td><td><b>{{ f.parte(f.sai_do_preco(ano))|pct }}</b></td><td class="txt">deixa de ser tributo</td></tr>
     <tr><td class="txt">Entra: CBS/IBS</td><td>{{ f.parte(f.cbs_ibs_ano)|pct }}</td><td class="txt">nós recuperamos como crédito</td></tr>
-    {% if f.imposto_seletivo_ano %}<tr><td class="txt">Entra: Imposto Seletivo</td><td>{{ f.parte(f.imposto_seletivo_ano)|pct }}</td><td class="txt">sem crédito: vira custo</td></tr>{% endif %}
+    {% if f.imposto_seletivo_precos_hoje %}<tr><td class="txt">Entra: Imposto Seletivo</td><td>{{ f.parte(f.imposto_seletivo_precos_hoje)|pct }}</td><td class="txt">sem crédito: vira custo (fora da meta; estimativa)</td></tr>{% endif %}
     <tr><td class="txt">Nosso crédito</td><td>{{ f.parte(f.creditos_atual)|pct }} hoje</td><td class="txt">{{ f.parte(f.creditos_ano)|pct }} em {{ ano }}</td></tr>
   </table></div>
   <p style="margin-bottom:0">De cada R$ 100,00 de nota, R$ {{ f.parte(f.sai_do_preco(ano))|brl }} deixam de ser tributo em {{ ano }}.
-    O que entra no lugar (CBS/IBS) nós recuperamos inteiro como crédito{% if f.imposto_seletivo_ano %}, exceto o Imposto Seletivo{% endif %}.
+    O que entra no lugar (CBS/IBS) nós recuperamos inteiro como crédito{% if f.imposto_seletivo_precos_hoje %}, exceto o Imposto Seletivo{% endif %}.
     Se o preço de nota não cair, a diferença vira margem do fornecedor.</p>
+  {% if (f.monofasico_pct or 0) >= 10 %}<div class="alerta">{{ f.monofasico_pct|pct }} das compras dele são de produto
+    monofásico vendido pelo fabricante (bebidas frias, perfumaria, medicamentos...): o PIS/COFINS dessas notas nunca foi
+    crédito para nós. Quando ele sai do preço, o nosso custo não muda e a meta acima não conta essa parte — mas o
+    tributo do fornecedor cai na mesma medida. Vale pedir <b>além da meta</b>: o argumento é o que sai do preço.</div>{% endif %}
   {% if (f.imposto_anterior_pct or 0) >= 10 %}<div class="alerta">{{ f.imposto_anterior_pct|pct }} das compras dele têm tributo pago
     antes dele na cadeia (PIS/COFINS monofásico ou ICMS-ST retido anteriormente), que não aparece na nota. Quando esse
     tributo sai, o custo dele também cai: a meta acima é o <b>mínimo</b> a pedir.</div>{% endif %}
@@ -73,12 +85,15 @@
 
 <div class="card">
   <h2>Metas por ano da transição</h2>
+  {% set com_is = metas|selectattr('imposto_seletivo_por_ano')|list|length > 0 %}
   <div class="tabela"><table>
-    <tr><th class="txt">Ano</th><th>Tributo que sai do preço de nota</th><th>Meta de preço de nota</th><th>Em jogo por ano se ele mantiver os preços</th></tr>
+    <tr><th class="txt">Ano</th><th>Tributo que sai do preço de nota</th><th>Meta de preço de nota</th><th>Em jogo por ano se ele mantiver os preços</th>
+      {% if com_is %}<th>À parte: Imposto Seletivo por ano (estimativa)</th>{% endif %}</tr>
     {% for m in metas %}
     <tr class="{{ 'destaque' if m.ano == ano }}"><td class="txt">{{ m.ano }}</td><td>{{ m.sai_do_preco_pct|pct }}</td>
       <td>{{ var(m.preco_nota_equilibrio_pct, inverso=true) }}</td>
-      <td><span class="{{ 'sobe' if m.variacao_custo_por_ano > 0 else 'desce' if m.variacao_custo_por_ano < 0 }}">{{ '+' if m.variacao_custo_por_ano > 0 }}{{ m.variacao_custo_por_ano|brl }}</span></td></tr>
+      <td><span class="{{ 'sobe' if m.variacao_custo_por_ano > 0 else 'desce' if m.variacao_custo_por_ano < 0 }}">{{ '+' if m.variacao_custo_por_ano > 0 }}{{ m.variacao_custo_por_ano|brl }}</span></td>
+      {% if com_is %}<td>{{ ('+' ~ (m.imposto_seletivo_por_ano|brl)) if m.imposto_seletivo_por_ano else '—' }}</td>{% endif %}</tr>
     {% endfor %}
   </table></div>
   <p class="suave" style="margin-bottom:0">2027 e 2028: sai PIS/COFINS e IPI, entra a CBS. 2029 a 2032: o ICMS cai 10% ao ano e o IBS
@@ -110,9 +125,10 @@
     <li>Classificação dos produtos na reforma: {{ f.presumido_pct|pct }} do volume é presumida pelo NCM ou está sem classificação
       (tributação integral){% if (f.presumido_pct or 0) >= 30 %} — <b>confirme os principais produtos na aba Classificação antes de fechar</b>{% endif %}.</li>
     <li>Alíquotas de {{ ano }}: {{ 'oficiais da calculadora' if aliquotas.get(ano) and 'premissa' not in aliquotas[ano].origens.values() else 'premissas (as oficiais ainda não estão na base da calculadora)' }}.</li>
-    {% if f.imposto_seletivo_ano %}<li>Imposto Seletivo ({{ f.parte(f.imposto_seletivo_ano)|pct }} do preço em {{ ano }}):
-      {% if a.imposto_seletivo_simulado %}<b>alíquotas simuladas</b> pela calculadora oficial — a lei do IS ainda não as fixou;
-      a meta dos produtos com IS (bebidas açucaradas, alcoólicas, tabaco) pode mudar{% else %}alíquotas oficiais da calculadora{% endif %}.</li>{% endif %}
+    {% if f.imposto_seletivo_precos_hoje %}<li>Imposto Seletivo ({{ f.parte(f.imposto_seletivo_precos_hoje)|pct }} do preço em {{ ano }}):
+      fica fora da meta e do "em jogo", mostrado à parte;
+      {% if a.imposto_seletivo_simulado %}<b>alíquotas simuladas</b> pela calculadora oficial — a lei do IS ainda não as fixou{% else %}alíquotas oficiais da calculadora{% endif %}{% if is_revendedor %};
+      nos produtos que ele revende, estimado com {{ a.premissas.repasse_is_revendedor_pct|round|int }}% de repasse (limite máximo){% endif %}.</li>{% endif %}
     <li>Período de {{ meses }} mês(es) levado a valores por ano: sazonalidade (ex.: dezembro) pode mudar o volume.</li>
   </ul>
 </div>

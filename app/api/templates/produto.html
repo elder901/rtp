@@ -78,7 +78,7 @@
   <div class="tabela"><table>
     <tr><th class="txt">Fornecedor</th><th class="txt">Regime</th><th class="txt">Un.</th><th>Qtd.</th><th>Preço de nota unit.</th>
         <th>Crédito unit. hoje</th><th>IS unit. {{ ano }}</th><th>Custo unit. hoje</th><th>Custo unit. {{ ano }} a preços de hoje</th>
-        <th class="txt" style="min-width:150px">Hoje × {{ ano }}</th><th>Variação</th><th>Preço de nota de equilíbrio</th><th>Δ preço de nota</th></tr>
+        <th class="txt" style="min-width:150px">Hoje × {{ ano }}</th><th>Variação</th><th title="Sem contar o Imposto Seletivo">Preço de nota de equilíbrio</th><th>Δ preço de nota</th></tr>
     {% for c in compras %}
     <tr class="{{ 'destaque' if c.melhor is sameas c }}">
       <td class="txt"><a href="{{ base }}/fornecedores/{{ c.fornecedor }}?ano={{ ano }}&inicio={{ inicio }}&fim={{ fim }}">{{ c.fornecedor_nome }}</a>
@@ -86,7 +86,7 @@
       <td class="txt">{{ nomes_regime.get(c.regime, c.regime) }}</td><td class="txt">{{ c.unidade }}</td><td>{{ c.quantidade|brl }}</td>
       <td>{{ c.preco_nota_unit|brl }}</td>
       <td>{{ (c.creditos_atual / c.quantidade)|brl if c.quantidade else '—' }}</td>
-      <td title="{{ c.tratamento_is }}">{{ (c.imposto_seletivo_ano / c.quantidade)|brl if c.quantidade and c.imposto_seletivo_ano else '—' }}</td>
+      <td title="{{ c.tratamento_is }}">{{ c.imposto_seletivo_unit_precos_hoje|brl if c.imposto_seletivo_precos_hoje else '—' }}</td>
       <td>{{ c.custo_unit_atual|brl }}</td><td><b>{{ c.custo_unit_precos_hoje|brl }}</b></td>
       <td class="txt" title="Hoje {{ c.custo_unit_atual|brl }} · {{ ano }} {{ c.custo_unit_precos_hoje|brl }}">
         <div class="barras"><div class="barra atual" style="width:{{ ((c.custo_unit_atual or 0) / maior * 100)|round(1) }}%"></div>

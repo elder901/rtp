@@ -24,6 +24,11 @@ PIS_COFINS_NAO_CUMULATIVO = Decimal("0.0925")
 # CST de PIS do fornecedor em que a aquisição não está sujeita à contribuição e por isso não gera crédito
 # (Lei 10.833/2003, art. 3º, § 2º, II): monofásico, ST, alíquota zero, isenção, sem incidência, suspensão.
 CST_PIS_SEM_CREDITO = {"04", "05", "06", "07", "08", "09"}
+# CST de PIS do fabricante ou importador no regime monofásico (alíquota diferenciada / por unidade de medida: bebidas
+# frias, perfumaria, medicamentos, autopeças, combustíveis). A nota traz PIS/COFINS destacado, mas quem compra para
+# revender não tem crédito (Lei 10.833/2003, art. 3º, I, "b"; bebidas frias: Lei 13.097/2015) e revende com alíquota
+# zero. Na indústria, o insumo monofásico dá crédito (art. 3º, II).
+CST_PIS_MONOFASICO_FABRICANTE = {"02", "03"}
 # CST/CSOSN de ICMS com cobrança por substituição tributária na própria nota.
 CST_ICMS_COM_ST = {"10", "30", "70", "201", "202", "203"}
 CLASSIFICACAO_PADRAO = ("000", "000001")  # tributação integral
@@ -357,10 +362,12 @@ def _creditos_atuais(i: Item, empresa: Empresa, fornecedor: Participante, p: Pre
     if empresa.regime == "presumido":
         return icms + ipi
     # Lucro real: PIS/COFINS não cumulativo sobre o custo de aquisição, sem o ICMS (Lei 14.592/2023).
-    # Sem crédito em compra de pessoa física (art. 3º, § 3º) ou não sujeita à contribuição (CST 04 a 09).
+    # Sem crédito em compra de pessoa física (art. 3º, § 3º), não sujeita à contribuição (CST 04 a 09) ou, para
+    # revenda, de produto monofásico vendido pelo fabricante (CST 02 e 03).
     if pis_cofins is not None:
         return icms + ipi + pis_cofins
-    if i.pis_cst in CST_PIS_SEM_CREDITO or len(fornecedor.cnpj) != 14:
+    if (i.pis_cst in CST_PIS_SEM_CREDITO or len(fornecedor.cnpj) != 14
+            or (i.pis_cst in CST_PIS_MONOFASICO_FABRICANTE and not p.industria)):
         return icms + ipi
     base_pc = i.valor_operacao + (ZERO if p.industria else i.v_ipi) - i.v_icms
     return icms + ipi + (base_pc * PIS_COFINS_NAO_CUMULATIVO).quantize(Decimal("0.01"))

@@ -84,6 +84,45 @@ def test_refrigerante_fabricante_revendedor_e_venda():
     assert compra.imposto_seletivo_ano == 2 * D("74.42")
 
 
+def test_negociacao_deixa_o_is_a_parte():
+    """Meta de preço de nota e "em jogo" não contam o IS (imposto novo sobre o produto, não tributo que sai do preço do
+    fornecedor): a meta é a mesma da nota sem IS (notebook em test_negociacao, -21,05%) e o IS aparece à parte."""
+    a = _analise(CalculadoraComIS(), _nota("entrada_fornecedor_normal.xml", "3" * 44, "5401"))
+    c = next(c for c in negociacao.compras(a, 2033) if c.ncm == REFRI)
+    # nota mantida em 1.000: valor líquido 1.000 em 2033, IS 10% = 100,01 (sobre 818,57 x 1.000 / 744,15)
+    assert (c.custo_precos_hoje, c.imposto_seletivo_precos_hoje) == (D("1100.01"), D("100.01"))
+    assert c.custo_atual == D("789.52") and c.variacao_custo == D("210.48")
+    assert c.preco_nota_equilibrio_unit == D("789.5200") and c.variacao_preco_nota_equilibrio_pct == D("-21.05")
+    assert c.custo_unit_precos_hoje == D("1100.0100")            # o custo do ano continua com o IS
+    f = negociacao.fornecedores([c])[0]
+    assert f.variacao_custo == D("210.48") and f.custo_precos_hoje_sem_is == D("1000.00")
+    assert f.variacao_custo_pct == D("26.66")
+    todos = negociacao.fornecedores(negociacao.compras(a, 2033))[0]     # a nota traz mais um produto, sem IS
+    meta = negociacao.metas_por_ano(a, f.cnpj, D(12))[0]
+    assert meta.variacao_custo_por_ano == (todos.variacao_custo * 12).quantize(D("0.01"))
+    assert meta.imposto_seletivo_por_ano == D("1200.12")
+
+
+def test_pauta_mostra_o_is_a_parte(banco, monkeypatch):
+    from app import db, servicos
+    from app.api import main
+    from tests.conftest import cliente_logado
+
+    monkeypatch.setattr(main, "calculadora", CalculadoraComIS())
+    with db.sessao() as s:
+        e = servicos.criar_empresa(s, CNPJ_EMPRESA, "LOJA", "real", "SP", 3550308)
+        servicos.importar_arquivos(s, e, [("refri.xml", _nota("entrada_fornecedor_normal.xml", "3" * 44, "5401")),
+                                          ("dist.xml", _nota("entrada_fornecedor_normal.xml", "4" * 44, "5405"))])
+        id_ = e.id
+    c = cliente_logado()
+    pauta = c.get(f"/empresas/{id_}/fornecedores/44555666000177/pauta?ano=2033").text
+    for trecho in ("À parte: Imposto Seletivo por ano", "Fora da meta e do", "limite máximo",
+                   "Imposto Seletivo por ano (estimativa)"):
+        assert trecho in pauta, trecho
+    lista = c.get(f"/empresas/{id_}/fornecedores?ano=2033").text
+    assert "IS por ano (estimativa)" in lista and "sem IS" in lista
+
+
 def test_repasse_do_revendedor_e_premissa():
     p = Premissas(anos=[2033], repasse_is_revendedor_pct=D("50"))
     docs = ler_conteudos([("d.xml", _nota("entrada_fornecedor_normal.xml", "4" * 44, "5405"))]).documentos

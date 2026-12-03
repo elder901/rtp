@@ -9,6 +9,10 @@ Preço de nota de equilíbrio: o preço de nota que, no ano, mantém o seu custo
 negociação. Como tributos e créditos são proporcionais ao valor líquido, o custo no ano é c x valor líquido e o preço
 de nota é valor líquido / (1 - parte embutida do preço naquele ano).
 
+Imposto Seletivo: entra no custo do ano (sem crédito), mas fica fora do "em jogo" (`variacao_custo`) e da meta de
+preço de nota, e aparece à parte (`imposto_seletivo_precos_hoje`). É imposto novo sobre o produto, não tributo que sai
+do preço do fornecedor; pesa igual para todo varejista e as alíquotas ainda são simuladas.
+
 Na venda, com o EAN ligando compra e venda: preço ao consumidor, custo e margem unitários hoje e no ano, mantendo a
 gôndola ou mantendo a margem, com o fornecedor mantendo o preço ou repassando.
 """
@@ -30,6 +34,9 @@ QUATRO = Decimal("0.0001")
 # fornecedor também cai, e a meta calculada só com o que está na nota fica abaixo do possível.
 PIS_PAGO_ANTES = {"04", "05"}
 ICMS_PAGO_ANTES = {"60", "500"}
+# PIS/COFINS monofásico destacado pelo fabricante (CST 02, 03): nós não temos crédito dele, então quando ele sai do
+# preço o nosso custo não muda e a meta fica perto de zero — mas o tributo do fornecedor cai.
+PIS_MONOFASICO_FABRICANTE = {"02", "03"}
 # Margem de hoje (% do valor líquido de venda) que ainda se explica por preço. Fora disso a unidade vendida não é a
 # comprada, ainda que o nome coincida (ex.: o fardo de 18 latas vendido como "UN" com o EAN da lata).
 MARGEM_PLAUSIVEL = (Decimal("-50"), Decimal("70"))
@@ -66,11 +73,12 @@ class Compra:
     # ano analisado
     creditos_ano: Decimal = ZERO
     custo_ano: Decimal = ZERO                 # com repasse (fornecedor mantém o próprio valor líquido)
-    custo_precos_hoje: Decimal = ZERO         # fornecedor mantém o preço de nota
+    custo_precos_hoje: Decimal = ZERO         # fornecedor mantém o preço de nota (inclui o IS)
     preco_nota_atual: Decimal = ZERO
     preco_nota_repasse: Decimal = ZERO
-    preco_nota_equilibrio: Decimal = ZERO     # preço de nota que mantém o seu custo de hoje
+    preco_nota_equilibrio: Decimal = ZERO     # preço de nota que mantém o seu custo de hoje, sem contar o IS
     imposto_seletivo_ano: Decimal = ZERO      # IS cobrado na compra ou embutido no preço do revendedor (sem crédito)
+    imposto_seletivo_precos_hoje: Decimal = ZERO   # o IS dentro de custo_precos_hoje
     tratamento_is: str = ""
     # composição do preço de nota de hoje: o que o fornecedor destaca na nota
     icms: Decimal = ZERO                      # ICMS próprio + FCP
@@ -81,6 +89,7 @@ class Compra:
     # confiabilidade (em preço de nota de hoje)
     valor_presumido: Decimal = ZERO           # classificação presumida pelo NCM ou tributação integral por falta dela
     valor_imposto_anterior: Decimal = ZERO    # com tributo pago antes na cadeia (PIS_PAGO_ANTES, ICMS_PAGO_ANTES)
+    valor_monofasico: Decimal = ZERO          # PIS/COFINS monofásico do fabricante (PIS_MONOFASICO_FABRICANTE)
     notas: set[str] = field(default_factory=set)
     melhor: "Compra | None" = None   # menor custo no ano, a preços de hoje, entre fornecedores do mesmo produto e unidade
 
@@ -95,6 +104,10 @@ class Compra:
     @property
     def custo_unit_precos_hoje(self) -> Decimal | None:
         return _unit(self.custo_precos_hoje, self.quantidade)
+
+    @property
+    def imposto_seletivo_unit_precos_hoje(self) -> Decimal | None:
+        return _unit(self.imposto_seletivo_precos_hoje, self.quantidade)
 
     @property
     def preco_unit(self) -> Decimal | None:
@@ -124,7 +137,8 @@ class Compra:
 
     @property
     def variacao_custo(self) -> Decimal:
-        return self.custo_precos_hoje - self.custo_atual
+        """A preços de hoje, sem o Imposto Seletivo."""
+        return self.custo_precos_hoje - self.imposto_seletivo_precos_hoje - self.custo_atual
 
     @property
     def preco_equilibrio_pct(self) -> Decimal | None:
@@ -177,18 +191,24 @@ def compras(a: Analise, ano: int) -> list[Compra]:
             c.valor_presumido += i.valor_operacao
         if i.pis_cst in PIS_PAGO_ANTES or i.icms_cst in ICMS_PAGO_ANTES:
             c.valor_imposto_anterior += i.valor_operacao
+        if i.pis_cst in PIS_MONOFASICO_FABRICANTE:
+            c.valor_monofasico += i.valor_operacao
         if vl > 0 and i.valor_operacao:
-            fator = custo_ano / vl                     # custo no ano por R$ de valor líquido
             embutido = 1 - taxa_por_dentro(i, ano)     # parte do preço de nota que não é tributo embutido
+            escala = i.valor_operacao * embutido / vl  # valor líquido no ano mantido o preço de nota / o de hoje
+            fator = (custo_ano - v.imposto_seletivo) / vl   # custo sem o IS por R$ de valor líquido, no ano
             c.preco_nota_repasse += vl / embutido
-            c.custo_precos_hoje += fator * i.valor_operacao * embutido
+            c.custo_precos_hoje += custo_ano * escala
+            c.imposto_seletivo_precos_hoje += v.imposto_seletivo * escala
             c.preco_nota_equilibrio += (custo_hoje / fator / embutido) if fator else i.valor_operacao
         else:
             c.preco_nota_repasse += i.valor_operacao
             c.custo_precos_hoje += custo_ano
+            c.imposto_seletivo_precos_hoje += v.imposto_seletivo
             c.preco_nota_equilibrio += i.valor_operacao
     for c in grupos.values():
-        for nome in ("custo_precos_hoje", "preco_nota_repasse", "preco_nota_equilibrio"):
+        for nome in ("custo_precos_hoje", "imposto_seletivo_precos_hoje", "preco_nota_repasse",
+                     "preco_nota_equilibrio"):
             setattr(c, nome, getattr(c, nome).quantize(DUAS))
 
     # melhor fornecedor de cada produto (mesmo EAN/código e mesma unidade) no ano, a preços de hoje
@@ -229,12 +249,18 @@ class ResumoFornecedor:
     creditos_ano: Decimal = ZERO
     valor_presumido: Decimal = ZERO
     valor_imposto_anterior: Decimal = ZERO
+    imposto_seletivo_precos_hoje: Decimal = ZERO
+    valor_monofasico: Decimal = ZERO
     cnpjs: int = 1                    # agrupado pela raiz: quantos CNPJs (filiais) do fornecedor faturaram
 
     @property
+    def custo_precos_hoje_sem_is(self) -> Decimal:
+        return self.custo_precos_hoje - self.imposto_seletivo_precos_hoje
+
+    @property
     def variacao_custo(self) -> Decimal:
-        """A preços de hoje."""
-        return self.custo_precos_hoje - self.custo_atual
+        """O que está em jogo com o fornecedor: a preços de hoje, sem o Imposto Seletivo (à parte)."""
+        return self.custo_precos_hoje_sem_is - self.custo_atual
 
     def sai_do_preco(self, ano: int) -> Decimal:
         """Tributo destacado hoje na nota que deixa de existir no ano (PIS/COFINS e IPI em 2027; o ICMS aos poucos
@@ -256,8 +282,13 @@ class ResumoFornecedor:
         return self.parte(self.valor_imposto_anterior)
 
     @property
+    def monofasico_pct(self) -> Decimal | None:
+        return self.parte(self.valor_monofasico)
+
+    @property
     def variacao_custo_pct(self) -> Decimal | None:
-        return _pct(self.custo_precos_hoje, self.custo_atual)
+        """Sem o Imposto Seletivo, como `variacao_custo`."""
+        return _pct(self.custo_precos_hoje_sem_is, self.custo_atual)
 
     @property
     def variacao_custo_repasse_pct(self) -> Decimal | None:
@@ -294,7 +325,8 @@ def fornecedores(lista: list[Compra], por_raiz: bool = False) -> list[ResumoForn
             soma("custo_ano"), soma("custo_precos_hoje"),
             sum((c.economia_trocando or ZERO for c in cs), ZERO), sum(1 for c in cs if c.economia_trocando),
             *(soma(n) for n in ("icms", "icms_st", "ipi", "pis_cofins", "cbs_ibs_ano", "imposto_seletivo_ano",
-                                "creditos_atual", "creditos_ano", "valor_presumido", "valor_imposto_anterior")),
+                                "creditos_atual", "creditos_ano", "valor_presumido", "valor_imposto_anterior",
+                                "imposto_seletivo_precos_hoje", "valor_monofasico")),
             cnpjs=len(cnpjs)))
     return sorted(saida, key=lambda f: -f.variacao_custo)
 
@@ -309,8 +341,9 @@ def meses_de_compra(a: Analise) -> int:
 class MetaAno:
     ano: int
     preco_nota_equilibrio_pct: Decimal | None   # negativo: desconto a pedir
-    variacao_custo_por_ano: Decimal             # R$ por ano se o fornecedor mantiver os preços
+    variacao_custo_por_ano: Decimal             # R$ por ano se o fornecedor mantiver os preços, sem o IS
     sai_do_preco_pct: Decimal | None            # tributo destacado hoje que deixa de existir no ano
+    imposto_seletivo_por_ano: Decimal = ZERO    # à parte: fora da meta e do "em jogo"
 
 
 def do_fornecedor(cnpj_ou_raiz: str, fornecedor: str) -> bool:
@@ -328,7 +361,8 @@ def metas_por_ano(a: Analise, cnpj: str, fator_ano: Decimal) -> list[MetaAno]:
         if resumo:
             f = resumo[0]
             saida.append(MetaAno(ano, f.variacao_preco_nota_equilibrio_pct,
-                                 (f.variacao_custo * fator_ano).quantize(DUAS), f.parte(f.sai_do_preco(ano))))
+                                 (f.variacao_custo * fator_ano).quantize(DUAS), f.parte(f.sai_do_preco(ano)),
+                                 (f.imposto_seletivo_precos_hoje * fator_ano).quantize(DUAS)))
     return saida
 
 

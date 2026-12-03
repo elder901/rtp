@@ -43,6 +43,24 @@ def test_sem_credito_de_pis_cofins_em_compra_com_aliquota_zero(analise):
     assert arroz.atual.creditos == D("35.00")      # só o ICMS
 
 
+@pytest.mark.parametrize("industria, creditos", [
+    (False, D("180.00")),                              # revenda: só o ICMS
+    (True, D("180.00") + D("50.00") + D("75.85")),     # indústria (insumo): ICMS + IPI + 9,25% x (1000 - 180)
+])
+def test_monofasico_do_fabricante_nao_da_credito_na_revenda(industria, creditos):
+    """Refrigerante comprado da engarrafadora: PIS/COFINS destacado com CST 02 (alíquota diferenciada, monofásico).
+    Quem revende não tem crédito (Lei 10.833/2003, art. 3º, I, "b"); a regra do XML dava 9,25%."""
+    xml = (FX / "entrada_fornecedor_normal.xml").read_text(encoding="utf-8")
+    xml = xml.replace("<CST>01</CST><vBC>820.00</vBC><pPIS>", "<CST>02</CST><vBC>820.00</vBC><pPIS>").replace(
+        "<CST>01</CST><vBC>820.00</vBC><pCOFINS>", "<CST>02</CST><vBC>820.00</vBC><pCOFINS>")
+    doc = ler_nfe(xml.encode())
+    a = analisar(Empresa("11222333000181", "LOJA TESTE", "real", "SP", 3550308), [doc],
+                 Premissas(anos=[2027], industria=industria), CalculadoraFake())
+    r = _item(a, "NB-01")
+    assert r.item.pis_cst == "02"
+    assert r.atual.creditos == creditos
+
+
 def test_transicao_2027_mantem_icms(analise):
     v = _item(analise, "NB-01").anos[2027]
     assert v.cbs == (D("744.15") * D("8.7") / 100).quantize(D("0.01"))  # CBS - 0,1 p.p.

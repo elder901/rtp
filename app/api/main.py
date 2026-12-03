@@ -1080,7 +1080,8 @@ def _pagina_fornecedores(request: Request, e, a, base: str, ano: int | None, ini
                    inicio=inicio or "", fim=fim or "", regime=regime, meses=meses, fator_ano=Decimal(12) / meses,
                    por_cnpj=por_cnpj,
                    total_atual=sum((f.custo_atual for f in lista), negociacao.ZERO),
-                   total_ano=sum((f.custo_precos_hoje for f in lista), negociacao.ZERO), **extra)
+                   total_ano=sum((f.custo_precos_hoje_sem_is for f in lista), negociacao.ZERO),
+                   total_is=sum((f.imposto_seletivo_precos_hoje for f in lista), negociacao.ZERO), **extra)
 
 
 @app.get("/empresas/{empresa_id}/fornecedores", response_class=HTMLResponse)
@@ -1124,7 +1125,10 @@ def _pauta(a, cnpj: str, ano: int | None):
     fator = Decimal(12) / meses
     return {"ano": ano, "f": negociacao.fornecedores(do_fornecedor, por_raiz=True)[0], "compras": do_fornecedor,
             "meses": meses,
-            "fator_ano": fator, "metas": negociacao.metas_por_ano(a, cnpj, fator)}
+            "fator_ano": fator, "metas": negociacao.metas_por_ano(a, cnpj, fator),
+            # IS estimado nos produtos que ele revende sem fabricar (repasse da premissa; 100% é o limite máximo)
+            "is_revendedor": any(r.direcao == "entrada" and r.imposto_seletivo.startswith("embutido")
+                                 and negociacao.do_fornecedor(cnpj, r.contraparte.cnpj) for r in a.itens)}
 
 
 def _pagina_pauta(request: Request, e, a, base: str, cnpj: str, ano: int | None, inicio: str | None,
