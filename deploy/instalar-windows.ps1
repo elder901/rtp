@@ -6,8 +6,10 @@ No PowerShell aberto como administrador:
     powershell -ExecutionPolicy Bypass -File instalar-windows.ps1 -Endereco https://rtp.suaempresa.com.br
 
 Na primeira vez ele prepara tudo e para pedindo dois arquivos do PC do escritório (.env e dados\chave.key); rode de
-novo depois de copiá-los. Para atualizar o sistema, rode outra vez: ele baixa o código novo e a calculadora nova
-(esta só quando a Receita publica versão nova e depois de conferir com a calculadora pública).
+novo depois de copiá-los. Ele baixa o código, a calculadora nova (só quando a Receita publica versão nova e depois de
+conferir com a calculadora pública) e cria a tarefa "RTP - atualizar": a cada 30 minutos ela confere o GitHub e, havendo
+versão nova do código, roda este mesmo script com -Automatico (log em dados\logs\atualizacao.log). Uma versão que falhou
+não é tentada de novo sozinha: rode o script à mão. Para desligar: Disable-ScheduledTask -TaskName "RTP - atualizar".
 
 Não abre porta nenhuma: as telas atendem só em 127.0.0.1:8000, e quem leva a internet até elas é o túnel da Cloudflare,
 instalado por quem tem a conta (o comando traz o token do túnel).
@@ -15,7 +17,8 @@ instalado por quem tem a conta (o comando traz o token do túnel).
 param(
     [Parameter(Mandatory = $true)][string]$Endereco,   # endereço público, ex.: https://rtp.suaempresa.com.br
     [string]$Pasta = 'C:\RTP',
-    [string]$Origem = ''                               # pasta com o código já copiado; vazio = baixa do GitHub
+    [string]$Origem = '',                              # pasta com o código já copiado; vazio = baixa do GitHub
+    [switch]$Automatico                                # uso da tarefa "RTP - atualizar": só age se há versão nova
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # a barra de progresso deixa os downloads muito lentos no PowerShell 5.1
@@ -23,12 +26,35 @@ $ProgressPreference = 'SilentlyContinue'   # a barra de progresso deixa os downl
 
 # Atenção: no PowerShell $UV e $uv são a MESMA variável; por isso as constantes têm nomes que não se repetem abaixo.
 $URL_CODIGO = 'https://github.com/elder901/rtp/archive/refs/heads/master.zip'
+$URL_CODIGO_DA_VERSAO = 'https://github.com/elder901/rtp/archive/{0}.zip'
+$URL_VERSAO = 'https://api.github.com/repos/elder901/rtp/git/ref/heads/master'
 $URL_UV = 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip'
 $URL_JAVA = 'https://api.adoptium.net/v3/assets/latest/25/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse'
 $VERSAO_PYTHON = '3.14'
 $TAREFA = 'RTP - servidor'
+$TAREFA_ATUALIZAR = 'RTP - atualizar'
+
+trap {
+    # Na atualização automática, a versão que falhou não é tentada de novo a cada 30 minutos (só rodando à mão).
+    if ($Automatico -and $versao) { Set-Content -Path (Join-Path $Pasta 'dados\versao-falhou.txt') -Value $versao -Encoding ASCII }
+    break
+}
 
 function Etapa([string]$texto) { Write-Host "`n== $texto" -ForegroundColor Cyan }
+
+function Versao-No-GitHub {
+    # Último commit do master (vazio se o GitHub não respondeu).
+    try {
+        $sha = (Invoke-RestMethod $URL_VERSAO -UserAgent 'rtp-instalador' -TimeoutSec 30).object.sha
+        if ($sha -match '^[0-9a-f]{40}$') { return $sha }
+    } catch { }
+    return ''
+}
+
+function Ler-Arquivo([string]$arquivo) {
+    if (Test-Path $arquivo) { return ([IO.File]::ReadAllText($arquivo)).Trim() }
+    return ''
+}
 
 function Baixar-Conferido([string]$url, [string]$soma, [string]$arquivo) {
     Invoke-WebRequest $url -OutFile $arquivo -UseBasicParsing
@@ -90,6 +116,18 @@ $Endereco = $Endereco.Trim().TrimEnd('/')
 if ($Endereco -notmatch '^https://[a-z0-9.-]+$') { throw 'O endereço deve ser como https://rtp.suaempresa.com.br' }
 $python = Join-Path $Pasta '.venv\Scripts\python.exe'
 $env:PYTHONUTF8 = '1'
+$arquivoVersao = Join-Path $Pasta 'dados\versao-codigo.txt'     # commit instalado
+$arquivoFalhou = Join-Path $Pasta 'dados\versao-falhou.txt'     # commit cuja atualização automática falhou
+$versao = if ($Origem) { '' } else { Versao-No-GitHub }
+if ($Automatico) {
+    # Sem versão nova (ou com a mesma que já falhou) não mexe em nada: nem para o servidor.
+    if (-not $versao -or $versao -eq (Ler-Arquivo $arquivoVersao) -or $versao -eq (Ler-Arquivo $arquivoFalhou)) { exit 0 }
+    $log = Join-Path $Pasta 'dados\logs\atualizacao.log'
+    New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+    if ((Test-Path $log) -and (Get-Item $log).Length -gt 5MB) { Move-Item $log "$log.old" -Force }
+    Start-Transcript -Path $log -Append | Out-Null
+    Write-Host "Atualização automática para a versão $versao em $(Get-Date -Format 'dd/MM/yyyy HH:mm')"
+}
 
 Etapa 'Parando o servidor (se estiver no ar)'
 Parar-Servidor
@@ -99,7 +137,8 @@ New-Item -ItemType Directory -Force (Join-Path $Pasta 'dados\logs'), (Join-Path 
 if (-not $Origem) {
     $zip = Join-Path $env:TEMP 'rtp-codigo.zip'
     $temporaria = Join-Path $env:TEMP 'rtp-codigo'
-    Invoke-WebRequest $URL_CODIGO -OutFile $zip -UseBasicParsing
+    # pela versão conferida acima, para o registro em versao-codigo.txt corresponder ao código copiado
+    Invoke-WebRequest $(if ($versao) { $URL_CODIGO_DA_VERSAO -f $versao } else { $URL_CODIGO }) -OutFile $zip -UseBasicParsing
     if (Test-Path $temporaria) { Remove-Item $temporaria -Recurse -Force }
     Expand-Archive $zip $temporaria
     $Origem = (Get-ChildItem $temporaria -Directory | Select-Object -First 1).FullName
@@ -188,6 +227,20 @@ Register-ScheduledTask -TaskName $TAREFA -Action $acao -Trigger $gatilhos -Setti
     Out-Null
 Start-ScheduledTask -TaskName $TAREFA
 
+if (-not $Automatico) {   # a tarefa não se recria enquanto roda; mudanças nela valem na próxima instalação à mão
+    Etapa "Tarefa ""$TAREFA_ATUALIZAR"" (a cada 30 minutos confere o GitHub; havendo versão nova, atualiza sozinha)"
+    $scriptAtualizar = Join-Path $Pasta 'deploy\instalar-windows.ps1'
+    $acaoAtualizar = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+        -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$scriptAtualizar`" -Endereco $Endereco -Pasta `"$Pasta`" -Automatico" `
+        -WorkingDirectory $Pasta
+    $gatilhoAtualizar = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) `
+        -RepetitionInterval (New-TimeSpan -Minutes 30)
+    $configAtualizar = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew `
+        -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    Register-ScheduledTask -TaskName $TAREFA_ATUALIZAR -Action $acaoAtualizar -Trigger $gatilhoAtualizar `
+        -Settings $configAtualizar -Principal $quem -Force | Out-Null
+}
+
 Etapa 'Conferindo (a primeira subida inicia a calculadora e pode levar alguns minutos)'
 $respondeu = $false
 for ($i = 0; $i -lt 60 -and -not $respondeu; $i++) {
@@ -197,6 +250,12 @@ for ($i = 0; $i -lt 60 -and -not $respondeu; $i++) {
 }
 if (-not $respondeu) {
     throw "O sistema não respondeu em 127.0.0.1:8000. Veja $(Join-Path $Pasta 'dados\logs\servidor.log')."
+}
+if ($versao) { Set-Content -Path $arquivoVersao -Value $versao -Encoding ASCII }
+if (Test-Path $arquivoFalhou) { Remove-Item $arquivoFalhou -Force }
+if ($Automatico) {
+    Write-Host "Atualizado para a versão $versao em $(Get-Date -Format 'dd/MM/yyyy HH:mm')." -ForegroundColor Green
+    exit 0
 }
 
 $hostPublico = $Endereco -replace '^https://', ''
@@ -211,5 +270,6 @@ Falta o túnel da Cloudflare, feito por quem tem a conta (uma vez só):
 Depois disso: $Endereco
 
 Logs: $(Join-Path $Pasta 'dados\logs\servidor.log')
-Atualizar o sistema: rode este script de novo, com o mesmo comando.
+Atualização: automática, pela tarefa "$TAREFA_ATUALIZAR" (log em $(Join-Path $Pasta 'dados\logs\atualizacao.log')).
+Se uma versão falhar ao atualizar sozinha, rode este script de novo, com o mesmo comando.
 "@

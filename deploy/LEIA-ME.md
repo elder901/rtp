@@ -83,7 +83,12 @@ tentativas de login continua por pessoa e o primeiro acesso continua fechado par
 Cloudflare: resposta que demore mais de 100 s é cortada (só acontece com análise pesada logo após religar, antes do
 aquecimento) e envio de arquivo acima de 100 MB por vez é recusado; pela rede do escritório, no PC coletor, não.
 
-**Atualizar**: rode o mesmo comando. Log: `C:\RTP\dados\logs\servidor.log`.
+**Atualizar**: automático. A tarefa "RTP - atualizar" confere o GitHub a cada 30 minutos e, havendo versão nova do
+código, para o servidor, atualiza e sobe de novo sozinha (log em `C:\RTP\dados\logs\atualizacao.log`; o commit
+instalado fica em `C:\RTP\dados\versao-codigo.txt`). Atenção: o que for enviado ao `master` do GitHub passa a rodar na VM
+sem ninguém olhar — proteja a conta do GitHub com verificação em duas etapas. Se uma versão falhar, ela não é tentada de
+novo sozinha (fica em `dados\versao-falhou.txt`): rode o mesmo comando do passo 1. Para desligar:
+`Disable-ScheduledTask -TaskName "RTP - atualizar"`. Log do sistema: `C:\RTP\dados\logs\servidor.log`.
 
 ## 4. Primeiro acesso
 
