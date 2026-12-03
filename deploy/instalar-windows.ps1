@@ -65,6 +65,18 @@ function Valor-Da-Variavel([string]$arquivo, [string]$nome) {
     return ''
 }
 
+function Parar-Servidor {
+    # No Windows arquivo em uso não pode ser trocado: com o servidor no ar o uv não atualiza o Python nem as bibliotecas
+    # do .venv. Parar antes de copiar também evita o servidor antigo, ainda no ar, ler as telas novas. A tarefa volta a
+    # subir o servidor sozinha em até 5 minutos se esta instalação parar no meio.
+    if (Get-ScheduledTask -TaskName $TAREFA -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $TAREFA }
+    $raiz = $Pasta.TrimEnd('\') + '\'
+    $parados = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($raiz, [StringComparison]::OrdinalIgnoreCase) }
+    foreach ($p in $parados) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    if ($parados) { Start-Sleep -Seconds 2 }
+}
+
 function Restringir([string]$arquivo) {
     # Só administradores e o sistema (que roda a tarefa) leem os segredos.
     icacls $arquivo /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
@@ -78,6 +90,9 @@ $Endereco = $Endereco.Trim().TrimEnd('/')
 if ($Endereco -notmatch '^https://[a-z0-9.-]+$') { throw 'O endereço deve ser como https://rtp.suaempresa.com.br' }
 $python = Join-Path $Pasta '.venv\Scripts\python.exe'
 $env:PYTHONUTF8 = '1'
+
+Etapa 'Parando o servidor (se estiver no ar)'
+Parar-Servidor
 
 Etapa "Código em $Pasta"
 New-Item -ItemType Directory -Force (Join-Path $Pasta 'dados\logs'), (Join-Path $Pasta 'ferramentas') | Out-Null
@@ -146,7 +161,7 @@ Restringir $arquivoEnv
 if (Test-Path $arquivoChave) { Restringir $arquivoChave }
 
 Etapa 'Calculadora oficial (baixa o pacote da Receita só quando há versão nova e confere com a calculadora pública)'
-if (Get-ScheduledTask -TaskName $TAREFA -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $TAREFA }
+Parar-Servidor   # de novo: a repetição da tarefa pode tê-lo subido se as etapas acima demoraram mais de 5 minutos
 Push-Location $Pasta
 try {
     & $python -m app.cli calculadora atualizar
